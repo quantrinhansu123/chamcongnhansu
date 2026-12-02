@@ -14,6 +14,48 @@ export interface EmployeeAttendance {
   requires_reenrollment?: boolean
 }
 
+export type PunchAction = 'in' | 'out'
+
+export interface AttendanceRecord {
+  attendance_date: string
+  employee_id: string
+  name: string
+  arrived_at: string
+  departed_at: string | null
+  status: 'working' | 'completed'
+}
+
+export interface AttendanceRecords {
+  start: string
+  end: string
+  truncated: boolean
+  records: AttendanceRecord[]
+}
+
+export interface IdentifyStatus {
+  has_employees: boolean
+  has_compatible_employees: boolean
+}
+
+export interface IdentifyResponse {
+  status: 'identified' | 'unmatched'
+  faces: RecognizedFace[]
+  employee: EmployeeAttendance | null
+  session_token: string | null
+  expires_at: string | null
+}
+
+export interface PersonalSession {
+  token: string
+  employee: EmployeeAttendance
+  expiresAt: string
+}
+
+export interface PersonalSessionProfile {
+  employee: EmployeeAttendance
+  expires_at: string
+}
+
 export interface FaceLocation {
   top: number
   right: number

@@ -1,4 +1,7 @@
-import type { EmployeeAttendance, EmployeeCreated, RecognitionResponse, RequestStatus, Session } from '../types/face'
+import type {
+  AttendanceRecords, EmployeeAttendance, EmployeeCreated, IdentifyResponse, IdentifyStatus,
+  PersonalSessionProfile, PunchAction, RecognitionResponse, RequestStatus, Session,
+} from '../types/face'
 import type { EnrollmentValidation, PoseId, QualityPolicy } from '../enrollment/types'
 
 const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '')
@@ -24,7 +27,7 @@ async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 1
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
   const headers = new Headers(options.headers)
   const key = getAccessKey()
-  if (key) headers.set('Authorization', `Bearer ${key}`)
+  if (key && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${key}`)
   let response: Response
   try {
     response = await fetch(`${API_URL}${path}`, { ...options, headers, signal, cache: 'no-store' })
@@ -44,16 +47,63 @@ async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 1
       code = body.code ?? ''
       if (Number.isInteger(body.image_index) && body.image_index! >= 0 && body.image_index! < 5) imageIndex = body.image_index!
     } catch { /* Keep the HTTP fallback for non-JSON proxy errors. */ }
-    if (response.status === 401 && path !== '/api/session') window.dispatchEvent(new Event('attendly:authentication-required'))
+    if (response.status === 401 && path !== '/api/session') {
+      window.dispatchEvent(new Event(
+        code === 'personal_session_expired' ? 'attendly:personal-session-expired' : 'attendly:authentication-required',
+      ))
+    } else if (response.status === 403 && code === 'admin_required') {
+      window.dispatchEvent(new Event('attendly:admin-required'))
+    }
     throw new ApiError(message, response.status, code, imageIndex)
   }
   return response.json() as Promise<T>
 }
 
-export const getSession = (signal?: AbortSignal) => request<Session>('/api/session', { signal })
+export const getSession = (signal?: AbortSignal, accessKey?: string) =>
+  request<Session>('/api/session', {
+    signal,
+    headers: accessKey ? { Authorization: `Bearer ${accessKey}` } : undefined,
+  })
+export const getIdentifyStatus = (signal?: AbortSignal) => request<IdentifyStatus>('/api/identify/status', { signal })
 export const getEnrollmentPolicy = (signal?: AbortSignal) => request<QualityPolicy>('/api/enrollment/policy', { signal })
 export const getEmployees = (signal?: AbortSignal) => request<EmployeeAttendance[]>('/api/employees', { signal })
+export const getAttendanceRecords = (start: string, end: string, signal?: AbortSignal) =>
+  request<AttendanceRecords>(`/api/attendance/records?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`, { signal })
 export const getRequestStatus = (id: string, signal?: AbortSignal) => request<RequestStatus>(`/api/recognition-requests/${encodeURIComponent(id)}`, { signal })
+
+const personalHeaders = (token: string) => ({ 'X-Employee-Session': token })
+
+export function identifyFace(image: Blob, signal?: AbortSignal): Promise<IdentifyResponse> {
+  const body = new FormData()
+  body.append('image', image, 'camera-frame.jpg')
+  return request<IdentifyResponse>('/api/identify', { method: 'POST', body, signal })
+}
+
+export const getPersonalProfile = (token: string, signal?: AbortSignal) =>
+  request<PersonalSessionProfile>('/api/me', { headers: personalHeaders(token), signal })
+
+export const getPersonalAttendanceRecords = (token: string, start: string, end: string, signal?: AbortSignal) =>
+  request<AttendanceRecords>(
+    `/api/me/attendance/records?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`,
+    { headers: personalHeaders(token), signal },
+  )
+
+export const submitPersonalPunch = (token: string, requestId: string, action: PunchAction, signal?: AbortSignal) =>
+  request<RecognitionResponse>('/api/me/punch', {
+    method: 'POST',
+    headers: { ...personalHeaders(token), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ request_id: requestId, action }),
+    signal,
+  })
+
+export const getPersonalRequestStatus = (token: string, id: string, signal?: AbortSignal) =>
+  request<RequestStatus>(`/api/me/punch-requests/${encodeURIComponent(id)}`, {
+    headers: personalHeaders(token),
+    signal,
+  })
+
+export const logoutPersonalSession = (token: string) =>
+  request<{ status: 'logged_out' }>('/api/me/logout', { method: 'POST', headers: personalHeaders(token) }).catch(() => undefined)
 
 export function validateEnrollmentPhoto(image: File, pose: PoseId, signal: AbortSignal, reference?: File) {
   const body = new FormData()
@@ -64,9 +114,10 @@ export function validateEnrollmentPhoto(image: File, pose: PoseId, signal: Abort
   return request<EnrollmentValidation>('/api/enrollment/validate', { method: 'POST', body, signal }, 10_000)
 }
 
-export function enrollEmployee(name: string, images: File[], employeeId?: string, signal?: AbortSignal, poses?: readonly string[]): Promise<EmployeeCreated> {
+export function enrollEmployee(name: string, images: File[], employeeId?: string, signal?: AbortSignal, poses?: readonly string[], employeeCode?: string): Promise<EmployeeCreated> {
   const body = new FormData()
   body.append('name', name)
+  if (employeeCode) body.append('employee_code', employeeCode)
   body.append('consent', 'true')
   body.append('capture_mode', poses ? 'guided' : 'upload')
   if (poses) body.append('pose_labels', JSON.stringify(poses))
@@ -76,10 +127,10 @@ export function enrollEmployee(name: string, images: File[], employeeId?: string
   }, 60_000)
 }
 
-export function recognizeFrame(image: Blob, requestId: string, signal?: AbortSignal): Promise<RecognitionResponse> {
+export function recognizeFrame(image: Blob, requestId: string, action: PunchAction, signal?: AbortSignal): Promise<RecognitionResponse> {
   const body = new FormData()
   body.append('image', image, 'camera-frame.jpg')
   body.append('request_id', requestId)
-  body.append('action', 'auto')
+  body.append('action', action)
   return request<RecognitionResponse>('/api/recognize', { method: 'POST', body, signal })
 }

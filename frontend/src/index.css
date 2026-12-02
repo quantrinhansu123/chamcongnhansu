@@ -1,4 +1,4 @@
-﻿:root {
+:root {
   --cds-font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
   font-family: var(--cds-font-family);
   color: var(--cds-text-primary);
@@ -6,27 +6,27 @@
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  --cds-background: #f4f7f5;
-  --cds-interactive: #236344;
-  --cds-button-primary: #236344;
-  --cds-button-primary-hover: #184e34;
-  --cds-button-primary-active: #163e2c;
-  --cds-button-tertiary: #236344;
-  --cds-button-tertiary-hover: #184e34;
-  --cds-button-tertiary-active: #163e2c;
-  --cds-link-primary: #236344;
-  --cds-link-primary-hover: #163e2c;
-  --cds-focus: #236344;
-  --cds-border-interactive: #236344;
-  --cds-background-selected: #e8f3ec;
-  --cds-background-selected-hover: #d5e9dc;
+  --cds-background: #f4f4f4;
+  --cds-interactive: #a51621;
+  --cds-button-primary: #a51621;
+  --cds-button-primary-hover: #7d1019;
+  --cds-button-primary-active: #5d0d14;
+  --cds-button-tertiary: #a51621;
+  --cds-button-tertiary-hover: #7d1019;
+  --cds-button-tertiary-active: #5d0d14;
+  --cds-link-primary: #a51621;
+  --cds-link-primary-hover: #5d0d14;
+  --cds-focus: #a51621;
+  --cds-border-interactive: #a51621;
+  --cds-background-selected: #fff1f1;
+  --cds-background-selected-hover: #ffdddd;
   --ink: var(--cds-text-primary);
   --muted: var(--cds-text-secondary);
   --paper: var(--cds-layer-01);
   --line: var(--cds-border-subtle-01);
   --accent: var(--cds-button-primary);
   --accent-hover: var(--cds-button-primary-hover);
-  --accent-soft: #e8f3ec;
+  --accent-soft: #fff1f1;
   --red: var(--cds-support-error);
 }
 

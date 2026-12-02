@@ -1,79 +1,127 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { getEmployees } from '../services/api'
-import type { EmployeeAttendance, RecognitionResponse } from '../types/face'
+import { Button, InlineNotification } from '@carbon/react'
+import { getIdentifyStatus, logoutPersonalSession } from '../services/api'
+import type { EmployeeAttendance, IdentifyStatus, PersonalSession } from '../types/face'
 import { useCameraRecognition } from '../hooks/useCameraRecognition'
 import { CameraView } from './CameraView'
-import { EmployeeList } from './EmployeeList'
+import { PersonalAttendanceWorkspace } from './PersonalAttendanceWorkspace'
 
-const formatTime = (value: string) => new Intl.DateTimeFormat('vi-VN', {
-  hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Ho_Chi_Minh',
-}).format(new Date(value))
-
-export function AttendanceTab({ onReenroll }: { onReenroll?: (employee: EmployeeAttendance) => void }) {
-  const [employees, setEmployees] = useState<EmployeeAttendance[]>([])
+export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
+  const [status, setStatus] = useState<IdentifyStatus | null>(null)
   const [loading, setLoading] = useState(true)
-  const [listError, setListError] = useState<string | null>(null)
-  const listControllerRef = useRef<AbortController | null>(null)
-  const listGenerationRef = useRef(0)
+  const [statusError, setStatusError] = useState<string | null>(null)
+  const [personalSession, setPersonalSession] = useState<PersonalSession | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const sessionTokenRef = useRef<string | null>(null)
 
   useEffect(() => {
-    let cancelled = false
-    let timeout: number | undefined
-    const refresh = async () => {
-      const controller = new AbortController()
-      listControllerRef.current = controller
-      const generation = listGenerationRef.current
+    const controller = new AbortController()
+    const load = async () => {
       try {
-        if (!document.hidden) {
-          const result = await getEmployees(controller.signal)
-          if (!cancelled && generation === listGenerationRef.current) { setEmployees(result); setListError(null) }
+        const result = await getIdentifyStatus(controller.signal)
+        if (!controller.signal.aborted) {
+          setStatus(result)
+          setStatusError(null)
         }
-      } catch (error) {
-        if (!cancelled && !controller.signal.aborted) setListError(error instanceof Error ? error.message : 'Không thể tải danh sách nhân viên.')
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setStatusError(err instanceof Error ? err.message : 'Không kiểm tra được trạng thái nhận diện.')
+        }
       } finally {
-        if (!cancelled) { setLoading(false); timeout = window.setTimeout(refresh, 10_000) }
+        if (!controller.signal.aborted) setLoading(false)
       }
     }
-    void refresh()
-    return () => { cancelled = true; listControllerRef.current?.abort(); if (timeout !== undefined) window.clearTimeout(timeout) }
+    void load()
+    return () => controller.abort()
   }, [])
 
-  const applyReceipt = useCallback((receipt: RecognitionResponse) => {
-    listGenerationRef.current += 1
-    listControllerRef.current?.abort()
-    setEmployees(previous => previous.map(employee => receipt.attendance.find(row => row.employee_id === employee.employee_id) ?? employee))
+  const endPersonalSession = useCallback((message?: string) => {
+    const token = sessionTokenRef.current
+    sessionTokenRef.current = null
+    setPersonalSession(null)
+    setNotice(message ?? null)
+    if (token) void logoutPersonalSession(token)
   }, [])
-  const compatible = employees.some(employee => !employee.requires_reenrollment)
-  const camera = useCameraRecognition({ recognitionEnabled: compatible, onAttendanceUpdated: applyReceipt })
-  const receipt = camera.receipt
-  const complete = !!receipt?.attendance.every(employee => employee.departed_at)
 
-  return <section className="panel" aria-labelledby="attendance-title">
-    <div className="panel-header">
-      <div><h2 id="attendance-title">Chấm công khuôn mặt</h2><p>Tự động ghi giờ vào hoặc giờ ra theo lượt chấm công đã lưu hôm nay.</p></div>
-      <span className="step-pill">Giờ Việt Nam · UTC+7</span>
-    </div>
-    <div className="camera-layout">
-      <div className="attendance-workspace">
-        <CameraView videoRef={camera.videoRef} cameraState={camera.cameraState} recognitionState={camera.recognitionState}
-          faces={camera.faces} frameSize={camera.frameSize} error={camera.error} hasEmployees={compatible}
-          actionLabel="Chấm công" actionDisabled={loading || !compatible || complete} hasResult={!!receipt}
-          onStart={() => void camera.startCamera()} onStop={camera.stopCamera} />
-        {receipt ? <div className="attendance-confirmations" aria-live="polite">
-          {receipt.attendance.map(employee => {
-            const at = receipt.action === 'out' ? employee.departed_at : employee.arrived_at
-            return <div className="attendance-confirmation" key={employee.employee_id}>
-              <span className="attendance-confirmation-check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m6.5 12.5 3.5 3.5 7.5-8" /></svg></span>
-              <div className="attendance-confirmation-copy"><strong>{employee.name}</strong>
-                <span>{at ? `${receipt.action === 'out' ? 'Đã ghi giờ ra' : 'Đã ghi giờ vào'}: ${formatTime(at)}` : 'Chưa có giờ chấm công'}</span>
-                {receipt.replayed ? <small>Giữ nguyên thời gian đã lưu của lượt chấm công.</small> : null}
-              </div>
-              <span className="attendance-confirmation-badge">Đã lưu</span>
-            </div>
-          })}
-        </div> : null}
+  useEffect(() => {
+    const expired = () => endPersonalSession('Phiên nhận diện đã hết hạn. Vui lòng quét khuôn mặt lại.')
+    window.addEventListener('attendly:personal-session-expired', expired)
+    return () => {
+      window.removeEventListener('attendly:personal-session-expired', expired)
+      const token = sessionTokenRef.current
+      sessionTokenRef.current = null
+      if (token) void logoutPersonalSession(token)
+    }
+  }, [endPersonalSession])
+
+  const handleIdentified = useCallback((session: PersonalSession) => {
+    sessionTokenRef.current = session.token
+    setNotice(null)
+    setPersonalSession(session)
+  }, [])
+
+  const handleSessionUpdated = useCallback((employee: EmployeeAttendance) => {
+    setPersonalSession(previous => (previous ? { ...previous, employee } : null))
+  }, [])
+
+  const compatible = !!status?.has_compatible_employees
+  const hasEmployees = !!status?.has_employees
+  const camera = useCameraRecognition({ recognitionEnabled: compatible && !personalSession, onIdentified: handleIdentified })
+
+  return (
+    <section className="panel" aria-labelledby="attendance-title">
+      <div className="panel-header">
+        <div>
+          <h2 id="attendance-title">{personalSession ? 'Phiên chấm công cá nhân' : 'Nhận diện AI'}</h2>
+          <p>
+            {personalSession
+              ? 'Xác thực khuôn mặt thành công. Thực hiện chấm công vào/ra và xem lịch sử chấm công của riêng bạn.'
+              : 'Nhấn Nhận diện AI để quét khuôn mặt vào đúng tài khoản nhân sự. Quét mặt không tự động ghi công.'}
+          </p>
+        </div>
+        <span className="step-pill">Giờ Việt Nam · UTC+7</span>
       </div>
-      <EmployeeList employees={employees} loading={loading} error={listError} onReenroll={onReenroll} />
-    </div>
-  </section>
+
+      {personalSession ? (
+        <PersonalAttendanceWorkspace
+          session={personalSession}
+          onSessionUpdated={handleSessionUpdated}
+          onEndSession={endPersonalSession}
+        />
+      ) : (
+        <div className="identify-workspace">
+          {notice ? (
+            <InlineNotification kind="info" role="status" title="Phiên cá nhân đã kết thúc" subtitle={notice} hideCloseButton lowContrast />
+          ) : null}
+          {statusError ? (
+            <InlineNotification kind="error" role="alert" title="Chưa kết nối được hệ thống nhận diện" subtitle={statusError} hideCloseButton lowContrast />
+          ) : null}
+          {!loading && !statusError && !compatible ? (
+            <div role="status" className="identify-empty-notice">
+              <InlineNotification
+                kind="info"
+                title={hasEmployees ? 'Cần cập nhật khuôn mặt' : 'Chưa có nhân viên'}
+                subtitle={hasEmployees ? 'Quản trị viên cần cập nhật ảnh khuôn mặt trước khi chấm công.' : 'Đăng ký nhân viên trước khi chấm công.'}
+                hideCloseButton
+                lowContrast
+              />
+              {!hasEmployees && onEnroll ? <Button kind="secondary" onClick={onEnroll}>Đăng ký nhân viên</Button> : null}
+            </div>
+          ) : null}
+          <CameraView
+            videoRef={camera.videoRef}
+            cameraState={camera.cameraState}
+            recognitionState={camera.recognitionState}
+            faces={camera.faces}
+            frameSize={camera.frameSize}
+            error={camera.error}
+            hasEmployees={compatible}
+            disabled={loading || !compatible}
+            onStart={() => { setNotice(null); void camera.startCamera() }}
+            onStop={camera.stopCamera}
+          />
+        </div>
+      )}
+    </section>
+  )
 }

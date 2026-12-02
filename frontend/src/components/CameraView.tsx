@@ -14,17 +14,15 @@ interface CameraViewProps {
   frameSize: { width: number; height: number }
   error: string | null
   hasEmployees: boolean
-  actionLabel: string
-  actionDisabled: boolean
-  hasResult: boolean
+  disabled: boolean
   onStart: () => void
   onStop: () => void
 }
 
 const cameraLabels: Record<CameraState, { title: string; detail: string }> = {
-  idle: { title: 'Camera đang tắt', detail: 'Chỉ mở khi bạn bấm nút chấm công' },
+  idle: { title: 'Camera đang tắt', detail: 'Chỉ mở khi bạn nhấn Nhận diện AI' },
   requesting: { title: 'Đang mở camera', detail: 'Chờ bạn cấp quyền trong trình duyệt' },
-  active: { title: 'Camera đang bật', detail: 'Giữ khuôn mặt rõ trong khung hình' },
+  active: { title: 'Đang quét khuôn mặt', detail: 'Giữ khuôn mặt rõ trong khung hình để xác thực' },
   'permission-denied': { title: 'Chưa có quyền camera', detail: 'Chọn Luôn cho phép camera trong cài đặt trang web' },
   unavailable: { title: 'Không thể mở camera', detail: 'Kiểm tra kết nối camera' },
 }
@@ -35,19 +33,19 @@ function recognitionMessage(
   hasEmployees: boolean,
   error: string | null,
 ) {
-  if (!hasEmployees) return 'Đăng ký nhân viên trước khi chấm công.'
-  if (state === 'recognizing') return 'Đang nhận diện khuôn mặt…'
+  if (!hasEmployees) return 'Chưa có nhân viên sẵn sàng để nhận diện.'
+  if (state === 'recognizing') return 'Đang xác thực khuôn mặt…'
   if (state === 'recognized') {
     const names = [...new Set(faces.filter((face) => face.employee_id).map((face) => face.name))]
-    return `Đã nhận diện: ${names.join(', ')}`
+    return `Đã xác thực: ${names.join(', ')}`
   }
-  if (state === 'unknown') return 'Chưa nhận ra nhân viên. Nhìn thẳng vào camera hoặc đăng ký khuôn mặt.'
-  if (state === 'no-face') return 'Đưa khuôn mặt vào khung hình để chấm công.'
+  if (state === 'unknown') return 'Chưa nhận ra nhân viên. Nhìn thẳng vào camera hoặc liên hệ quản trị viên.'
+  if (state === 'no-face') return 'Đưa khuôn mặt vào khung hình để xác thực.'
   if (state === 'spoof-detected') {
-    return error ?? 'Phát hiện ảnh hoặc màn hình. Hãy dùng khuôn mặt thật; chưa ghi nhận chấm công.'
+    return error ?? 'Phát hiện ảnh hoặc màn hình. Hãy dùng khuôn mặt thật để xác thực.'
   }
   if (state === 'backend-error') return error ?? 'Không thể kết nối máy chủ nhận diện.'
-  return 'Nhận diện tự động sau khi bạn bật camera.'
+  return 'Nhấn Nhận diện AI để quét khuôn mặt. Hệ thống không tự ghi công khi quét.'
 }
 
 export function CameraView({
@@ -58,13 +56,12 @@ export function CameraView({
   frameSize,
   error,
   hasEmployees,
-  actionLabel,
-  actionDisabled,
-  hasResult,
+  disabled,
   onStart,
   onStop,
 }: CameraViewProps) {
   const cameraLabel = cameraLabels[cameraState]
+  const requesting = cameraState === 'requesting'
   const isError = ['permission-denied', 'unavailable'].includes(cameraState)
 
   return (
@@ -81,26 +78,27 @@ export function CameraView({
         </div>
         {cameraState === 'active' ? (
           <Button kind="tertiary" type="button" onClick={onStop}>
-            Dừng chấm công
+            Dừng nhận diện
           </Button>
         ) : (
-          <Button
-            className="attendance-button"
-            type="button"
-            disabled={cameraState === 'requesting' || actionDisabled}
-            onClick={() => void onStart()}
-          >
-            {cameraState === 'requesting' ? 'Đang mở camera…' : actionLabel}
-          </Button>
+          <div className="camera-actions">
+            <Button
+              className="attendance-button"
+              type="button"
+              disabled={requesting || disabled}
+              onClick={onStart}
+            >
+              {requesting ? 'Đang mở camera…' : 'Nhận diện AI'}
+            </Button>
+          </div>
         )}
-        {hasResult ? <Button kind="ghost" type="button" onClick={onStop}>Chấm công người khác</Button> : null}
       </div>
 
       <div
         className={`camera-frame${recognitionState === 'spoof-detected' ? ' spoof-detected' : ''}`}
         style={{ aspectRatio: `${frameSize.width} / ${frameSize.height}` }}
       >
-        <video ref={videoRef} muted playsInline aria-label="Camera chấm công trực tiếp" className="mirrored-preview" />
+        <video ref={videoRef} muted playsInline aria-label="Camera nhận diện AI trực tiếp" className="mirrored-preview" />
         {cameraState !== 'active' ? (
           <div className="camera-placeholder">
             <div>
@@ -109,8 +107,10 @@ export function CameraView({
                   <path d="M4 7.5h11.5v9H4zM15.5 10l4.5-2.5v9L15.5 14" />
                 </svg>
               </span>
-              <strong>{hasResult ? 'Đã nhận diện khuôn mặt' : cameraLabel.title}</strong>
-              <p>{error ?? (hasResult ? 'Camera đã dừng. Kiểm tra kết quả chấm công bên dưới.' : 'Bấm nút chấm công, cho phép camera và nhìn thẳng vào ống kính.')}</p>
+              <strong>{cameraLabel.title}</strong>
+              <p>
+                {error ?? 'Nhấn Nhận diện AI, cho phép camera và nhìn thẳng vào ống kính để vào phiên chấm công của bạn.'}
+              </p>
             </div>
           </div>
         ) : null}
@@ -142,18 +142,18 @@ export function CameraView({
         {cameraState === 'active' && recognitionState === 'spoof-detected' ? (
           <div className="spoof-warning" role="alert">
             <strong>Phát hiện ảnh hoặc màn hình</strong>
-            <span>Hãy dùng khuôn mặt thật. Chưa ghi nhận chấm công.</span>
+            <span>Hãy dùng khuôn mặt thật để xác thực.</span>
           </div>
         ) : null}
       </div>
 
       <div className="recognition-strip" role="status">
         {recognitionState === 'recognizing' ? <span className="spinner" /> : null}
-        <strong>Nhận diện</strong>
+        <strong>Nhận diện AI</strong>
         <span>{recognitionMessage(recognitionState, faces, hasEmployees, error)}</span>
       </div>
       <p>Để trình duyệt nhớ quyền camera, chọn “Luôn cho phép” cho địa chỉ web này.
-        Ảnh được tự lưu riêng cho mỗi lần vào và ra thành công.</p>
+        Ảnh camera chỉ dùng để xác thực khuôn mặt, không được lưu và không tự động ghi công.</p>
     </div>
   )
 }

@@ -15,6 +15,9 @@ fonts.$font-families: map.set(fonts.$font-families, 'sans', ('Inter', 'Segoe UI'
 
 .app-shell, .session-gate {
   @include type.type-style('body-01');
+  --cds-spacing-02: #{spacing.$spacing-02};
+  --cds-spacing-03: #{spacing.$spacing-03};
+  --cds-spacing-04: #{spacing.$spacing-04};
   --cds-spacing-05: #{spacing.$spacing-05};
   --cds-spacing-06: #{spacing.$spacing-06};
   --cds-spacing-07: #{spacing.$spacing-07};
@@ -88,3 +91,11 @@ fonts.$font-families: map.set(fonts.$font-families, 'sans', ('Inter', 'Segoe UI'
 .employee-name, .attendance-confirmation-copy strong, .message-action, .upload-copy strong {
   font-weight: 600;
 }
+
+.records-note { @include type.type-style('body-01'); }
+.records-table td::before { @include type.type-style('label-01'); }
+.personal-name-row h3 { @include type.type-style('heading-03'); font-weight: 600; }
+.personal-punch-summary h4, .personal-history-header h4 { @include type.type-style('heading-02'); font-weight: 600; }
+.personal-meta, .personal-punch-copy, .personal-history-header p { @include type.type-style('body-01'); }
+.personal-times dt, .personal-punch-hint { @include type.type-style('label-01'); }
+.personal-times dd { @include type.type-style('heading-03'); font-weight: 600; }

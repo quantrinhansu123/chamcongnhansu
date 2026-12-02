@@ -11,6 +11,8 @@ interface Props { onEnrolled: () => void; employee?: EmployeeAttendance | null }
 type Message = { type: 'success' | 'error'; text: string } | null
 
 export function EnrollmentTab({ onEnrolled, employee }: Props) {
+  const [employeeCode, setEmployeeCode] = useState(employee?.employee_id ?? '')
+  const validCode = /^[A-Za-z0-9_-]{1,80}$/.test(employeeCode.trim())
   const [name, setName] = useState(employee?.name ?? '')
   const [mode, setMode] = useState<'guided' | 'upload'>('guided')
   const [files, setFiles] = useState<File[]>([])
@@ -69,7 +71,7 @@ export function EnrollmentTab({ onEnrolled, employee }: Props) {
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!name.trim() || !consented || submittingRef.current || cameraBusy || success || invalidIndex !== null) return
+    if (!name.trim() || !validCode || !consented || submittingRef.current || cameraBusy || success || invalidIndex !== null) return
     const selected = mode === 'guided' ? POSES.flatMap(pose => camera.photos[pose.id] ? [camera.photos[pose.id]!.file] : []) : files
     if (!selected.length || mode === 'guided' && selected.length !== 5) return
     const controller = new AbortController()
@@ -77,7 +79,7 @@ export function EnrollmentTab({ onEnrolled, employee }: Props) {
     submittingRef.current = true
     setSubmitting(true); setMessage(null)
     try {
-      const saved = await enrollEmployee(name.trim(), selected, employee?.employee_id, controller.signal, mode === 'guided' ? POSES.map(pose => pose.id) : undefined)
+      const saved = await enrollEmployee(name.trim(), selected, employee?.employee_id, controller.signal, mode === 'guided' ? POSES.map(pose => pose.id) : undefined, employee ? undefined : employeeCode.trim())
       if (!controller.signal.aborted) setMessage({ type: 'success', text: `Đã lưu ${saved.name} · Mã ${saved.employee_id} · ${saved.template_count} ảnh khuôn mặt.` })
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -98,6 +100,7 @@ export function EnrollmentTab({ onEnrolled, employee }: Props) {
       <div className="form-grid">
         <div className="form-fields">
           <h3 className="form-section-title">1. Thông tin và đồng ý</h3>
+          <TextInput id="employee-code" labelText="Mã NV" value={employeeCode} readOnly={!!employee} disabled={submitting || cameraBusy || success} maxLength={80} placeholder="Ví dụ: NV001" helperText="Chữ không dấu, số, dấu gạch ngang hoặc gạch dưới." invalid={!!employeeCode && !validCode} invalidText="Mã nhân viên không hợp lệ." onChange={event => setEmployeeCode(event.target.value)} />
           <TextInput id="employee-name" labelText="Họ và tên" value={name} readOnly={!!employee} disabled={submitting || cameraBusy || success}
             maxLength={120} placeholder="Ví dụ: Nguyễn Minh Anh" autoComplete="off"
             helperText="Kiểm tra họ tên trước khi bắt đầu thu ảnh." onChange={event => setName(event.target.value)} />
@@ -129,13 +132,13 @@ export function EnrollmentTab({ onEnrolled, employee }: Props) {
         <div className="enrollment-confirm">
           <h3 className="form-section-title">3. Kiểm tra và lưu</h3>
           <p>{mode === 'guided' ? 'Thu đủ 5 góc và kiểm tra các ảnh trước khi lưu. Có thể chụp lại từng góc.' : 'Kiểm tra các ảnh và họ tên trước khi lưu.'}</p>
-          <Button className="enrollment-submit" type="submit" disabled={!name.trim() || !consented || submitting || success || cameraBusy || invalidIndex !== null || (mode === 'guided' ? !complete : !files.length)}>
+          <Button className="enrollment-submit" type="submit" disabled={!name.trim() || !validCode || !consented || submitting || success || cameraBusy || invalidIndex !== null || (mode === 'guided' ? !complete : !files.length)}>
             {submitting ? 'Đang lưu hồ sơ…' : 'Lưu nhân viên'}
           </Button>
           {message ? <div className="submission-result"><InlineNotification kind={message.type} role={message.type === 'error' ? 'alert' : 'status'}
             title={message.type === 'success' ? 'Đăng ký thành công' : 'Chưa thể lưu hồ sơ'} subtitle={message.text} hideCloseButton lowContrast />
             {success ? <><Button kind="ghost" type="button" className="message-action" onClick={onEnrolled}>Chuyển sang chấm công</Button>
-              {!employee ? <Button kind="ghost" type="button" onClick={() => { camera.clear(); setName(''); setFiles([]); setConsented(false); setMessage(null); setInvalidIndex(null); document.getElementById('employee-name')?.focus() }}>Đăng ký người tiếp theo</Button> : null}</> : null}
+              {!employee ? <Button kind="ghost" type="button" onClick={() => { camera.clear(); setName(''); setEmployeeCode(''); setFiles([]); setConsented(false); setMessage(null); setInvalidIndex(null); document.getElementById('employee-name')?.focus() }}>Đăng ký người tiếp theo</Button> : null}</> : null}
           </div> : null}
         </div>
       </div>
