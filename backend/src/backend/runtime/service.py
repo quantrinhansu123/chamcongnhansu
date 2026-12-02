@@ -1,5 +1,9 @@
 from collections import OrderedDict
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+import hashlib
+import re
+import secrets
 from threading import Lock
 from time import monotonic
 from zoneinfo import ZoneInfo
@@ -13,6 +17,18 @@ from .settings import Settings
 from .store import replace_profile
 
 
+@dataclass(frozen=True)
+class PersonalSession:
+    token_hash: str
+    employee_id: str
+    station_role: str
+    issued_at: datetime
+    expires_at: datetime
+    distance: float
+    model_id: str
+    faces: tuple[dict, ...]
+
+
 class AttendanceApplication:
     def __init__(self, settings: Settings, store, photos, vision, clock=None):
         self.settings, self.store, self.photos, self.vision = settings, store, photos, vision
@@ -22,10 +38,11 @@ class AttendanceApplication:
         self._preflight_lock = Lock()
         self._receipts = OrderedDict()
         self._receipt_lock = Lock()
+        self._personal_sessions: OrderedDict[str, PersonalSession] = OrderedDict()
+        self._session_lock = Lock()
 
     def warm_up(self):
         self.vision.warm_up()
-        self.photos.initialize()
         self.gallery.refresh()
 
     def close(self):
@@ -35,6 +52,53 @@ class AttendanceApplication:
     def employees(self, day=None):
         day = day or self.clock().date().isoformat()
         return self.gallery.employees_with_attendance(self.store.list_attendance(day))
+
+    def identify_status(self):
+        employees = self.gallery.snapshot().employees
+        return dict(
+            has_employees=bool(employees),
+            has_compatible_employees=any(employee["compatible"] for employee in employees),
+        )
+
+    def _public_employee_attendance(self, employee: dict, row: dict | None) -> dict:
+        row = row or {}
+        return dict(
+            employee_id=employee["employee_id"],
+            name=employee["name"],
+            is_arrive=bool(row.get("arrived_at")),
+            arrived_at=row.get("arrived_at"),
+            departed_at=row.get("departed_at"),
+            requires_reenrollment=not employee["compatible"],
+        )
+
+    def _snapshot_employee(self, employee_id: str) -> dict | None:
+        return next(
+            (item for item in self.gallery.snapshot().employees if item["employee_id"] == employee_id),
+            None,
+        )
+
+    def attendance_records(self, start: str, end: str, limit: int, *, employee_id: str | None = None):
+        """Saved attendance rows only; names come from the public gallery metadata."""
+        rows = self.store.list_attendance_range(start, end, limit + 1, employee_id=employee_id)
+        if employee_id is not None:
+            rows = [row for row in rows if row["employee_id"] == employee_id]
+        names = {employee["employee_id"]: employee["name"] for employee in self.gallery.snapshot().employees}
+        return dict(
+            start=start,
+            end=end,
+            truncated=len(rows) > limit,
+            records=[
+                dict(
+                    attendance_date=row["attendance_date"],
+                    employee_id=row["employee_id"],
+                    name=names.get(row["employee_id"], row["employee_id"]),
+                    arrived_at=row["arrived_at"],
+                    departed_at=row.get("departed_at"),
+                    status="completed" if row.get("departed_at") else "working",
+                )
+                for row in rows[:limit]
+            ],
+        )
 
     def validate_enrollment(self, raw: bytes, consent: bool, pose: str, reference: bytes | None = None):
         """Stateless: no profile, photo, receipt, gallery refresh or vector in HTTP."""
@@ -79,6 +143,7 @@ class AttendanceApplication:
         consent: bool,
         employee_id=None,
         *,
+        new_employee_id=None,
         capture_mode="upload",
         pose_labels=None,
     ):
@@ -87,6 +152,8 @@ class AttendanceApplication:
         name = " ".join(name.split())
         if not name or len(name) > 120:
             raise AppError("invalid_name", "Họ tên phải có từ 1 đến 120 ký tự.")
+        if new_employee_id is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", new_employee_id):
+            raise AppError("invalid_employee_id", "Mã nhân viên chỉ gồm chữ không dấu, số, dấu gạch ngang hoặc gạch dưới (tối đa 80 ký tự).")
         if not 1 <= len(images) <= 5:
             raise AppError("image_count", "Chọn từ 1 đến 5 ảnh rõ mặt.")
         if capture_mode == "guided" and (len(images) != 5 or pose_labels != ["front", "left", "right", "up", "down"]):
@@ -125,7 +192,10 @@ class AttendanceApplication:
             if employee_id:
                 employee = self.store.update_face(employee_id, changes)
             else:
-                employee = self.store.create_employee(replace_profile(dict(name=name, created_at=now), changes))
+                employee_data = dict(name=name, created_at=now)
+                if new_employee_id is not None:
+                    employee_data["employee_id"] = new_employee_id
+                employee = self.store.create_employee(replace_profile(employee_data, changes))
             self.gallery.refresh()
         return dict(
             employee_id=employee["employee_id"],
@@ -151,12 +221,11 @@ class AttendanceApplication:
             return {**request["result"], "replayed": True}
         return dict(request_id=request_id, status=request["status"])
 
-    def recognize(self, raw: bytes, request_id: str, action: str = "auto"):
-        previous = self.request_status(request_id)
-        if previous and previous["status"] == "confirmed":
-            return previous
-        if previous and previous["status"] == "abandoned":
-            raise AppError("request_expired", "Lượt trước đã hết hạn. Hãy bắt đầu lượt mới.", 409)
+    @staticmethod
+    def _token_hash(token: str) -> str:
+        return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+    def _match_live_face(self, raw: bytes):
         analysis = self.vision.analyze(raw, liveness=True)
         if len(analysis.faces) > 1:
             raise AppError("face_count", "Chỉ một người được đứng trước camera khi chấm công.")
@@ -166,9 +235,7 @@ class AttendanceApplication:
             employee_id, distance = self.gallery.match(
                 face.embedding, threshold=self.settings.cosine_threshold, margin=self.settings.recognition_margin
             )
-            employee = next(
-                (item for item in self.gallery.snapshot().employees if item["employee_id"] == employee_id), None
-            )
+            employee = self._snapshot_employee(employee_id) if employee_id else None
             top, right, bottom, left = face.location
             faces.append(
                 dict(
@@ -179,7 +246,182 @@ class AttendanceApplication:
                 )
             )
             if employee:
-                match = (employee_id, distance)
+                match = (employee, distance)
+        return faces, match
+
+    def identify(self, raw: bytes, station_role: str):
+        """Identify a live face and issue a short-lived personal session without writing attendance."""
+        faces, match = self._match_live_face(raw)
+        if match is None:
+            return dict(status="unmatched", faces=faces, employee=None, session_token=None, expires_at=None)
+        employee, distance = match
+        now = self.clock()
+        row = self.store.get_employee_attendance(now.date().isoformat(), employee["employee_id"])
+        token = secrets.token_urlsafe(32)
+        token_hash = self._token_hash(token)
+        expires_at = now + timedelta(seconds=self.settings.personal_session_ttl_seconds)
+        session = PersonalSession(
+            token_hash=token_hash,
+            employee_id=employee["employee_id"],
+            station_role=station_role,
+            issued_at=now,
+            expires_at=expires_at,
+            distance=float(distance),
+            model_id=self.vision.model_id,
+            faces=tuple(faces),
+        )
+        with self._session_lock:
+            expired = [key for key, item in self._personal_sessions.items() if now >= item.expires_at]
+            for key in expired:
+                self._personal_sessions.pop(key, None)
+            self._personal_sessions[token_hash] = session
+            self._personal_sessions.move_to_end(token_hash)
+            while len(self._personal_sessions) > 1000:
+                self._personal_sessions.popitem(last=False)
+        return dict(
+            status="identified",
+            faces=faces,
+            employee=self._public_employee_attendance(employee, row),
+            session_token=token,
+            expires_at=expires_at,
+        )
+
+    def require_personal_session(self, token: str | None, station_role: str) -> PersonalSession:
+        expired_error = AppError(
+            "personal_session_expired", "Phiên nhận diện đã hết hạn. Vui lòng quét khuôn mặt lại.", 401
+        )
+        if not token or not token.isascii() or not 16 <= len(token) <= 128:
+            raise expired_error
+        token_hash = self._token_hash(token)
+        now = self.clock()
+        with self._session_lock:
+            session = self._personal_sessions.get(token_hash)
+            if session is None:
+                raise expired_error
+            if now >= session.expires_at:
+                self._personal_sessions.pop(token_hash, None)
+                raise expired_error
+            if session.station_role != station_role:
+                raise expired_error
+        if self._snapshot_employee(session.employee_id) is None:
+            raise expired_error
+        return session
+
+    def revoke_personal_session(self, token: str | None, station_role: str):
+        if token and token.isascii() and 16 <= len(token) <= 128:
+            token_hash = self._token_hash(token)
+            with self._session_lock:
+                existing = self._personal_sessions.get(token_hash)
+                if existing and existing.station_role == station_role:
+                    self._personal_sessions.pop(token_hash, None)
+        return dict(status="logged_out")
+
+    def personal_profile(self, session: PersonalSession):
+        employee = self._snapshot_employee(session.employee_id)
+        if employee is None:
+            raise AppError(
+                "personal_session_expired", "Phiên nhận diện đã hết hạn. Vui lòng quét khuôn mặt lại.", 401
+            )
+        row = self.store.get_employee_attendance(self.clock().date().isoformat(), session.employee_id)
+        return dict(employee=self._public_employee_attendance(employee, row), expires_at=session.expires_at)
+
+    def personal_attendance_records(self, session: PersonalSession, start: str, end: str, limit: int):
+        return self.attendance_records(start, end, limit, employee_id=session.employee_id)
+
+    def personal_request_status(self, session: PersonalSession, request_id: str):
+        with self._receipt_lock:
+            cached = self._receipts.get(request_id)
+            if cached and monotonic() - cached[0] < 300:
+                attendance = cached[1].get("attendance") or []
+                if attendance and attendance[0].get("employee_id") == session.employee_id:
+                    return {**cached[1], "replayed": True}
+                return None
+        request = self.store.get_request(request_id)
+        if request is None or request["employee_id"] != session.employee_id:
+            return None
+        if (
+            request["status"] == "pending"
+            and request["created_epoch"] < self.clock().timestamp() - self.settings.pending_timeout_seconds
+        ):
+            request = self.store.expire_request(request_id, self.clock())
+        if request["status"] == "confirmed":
+            return {**request["result"], "replayed": True}
+        return dict(request_id=request_id, status=request["status"])
+
+    def _record_punch(
+        self,
+        employee_id: str,
+        request_id: str,
+        action: str,
+        *,
+        model_id: str,
+        faces: list[dict],
+        distance: float,
+    ):
+        now = self.clock()
+        if action == "out":
+            # An explicit check-out is tied to the recognized person; guard against an accidental immediate repeat.
+            saved = self.store.get_employee_attendance(now.date().isoformat(), employee_id)
+            if saved and not saved.get("departed_at"):
+                elapsed = (now - datetime.fromisoformat(str(saved["arrived_at"]))).total_seconds()
+                if elapsed < self.settings.min_punch_interval_seconds:
+                    wait = max(1, int(self.settings.min_punch_interval_seconds - elapsed + 0.999))
+                    raise AppError(
+                        "punch_too_soon", f"Vừa chấm công vào. Vui lòng đợi {wait} giây rồi chấm công ra.", 409
+                    )
+        request = self.store.reserve(
+            request_id, employee_id, action, now, model_id, dict(faces=faces, distance=distance)
+        )
+        if request["status"] == "abandoned":
+            raise AppError("request_expired", "Lượt trước đã hết hạn. Hãy bắt đầu lượt mới.", 409)
+        if request["status"] == "confirmed":
+            result = {**request["result"], "replayed": True}
+        else:
+            result = self.store.complete(request_id, None)
+        with self._receipt_lock:
+            self._receipts[request_id] = (monotonic(), result)
+            self._receipts.move_to_end(request_id)
+            while len(self._receipts) > 1000:
+                self._receipts.popitem(last=False)
+        return result
+
+    def personal_punch(self, session: PersonalSession, request_id: str, action: str):
+        with self._receipt_lock:
+            cached = self._receipts.get(request_id)
+            if cached and monotonic() - cached[0] < 300:
+                attendance = cached[1].get("attendance") or []
+                if attendance and attendance[0].get("employee_id") != session.employee_id:
+                    raise AppError("request_conflict", "Lượt chấm công đã thuộc nhân viên khác.", 409)
+                return {**cached[1], "replayed": True}
+        existing = self.store.get_request(request_id)
+        if existing is not None:
+            if existing["employee_id"] != session.employee_id:
+                raise AppError("request_conflict", "Lượt chấm công đã thuộc nhân viên khác.", 409)
+            if (
+                existing["status"] == "pending"
+                and existing["created_epoch"] < self.clock().timestamp() - self.settings.pending_timeout_seconds
+            ):
+                existing = self.store.expire_request(request_id, self.clock())
+            if existing["status"] == "confirmed":
+                return {**existing["result"], "replayed": True}
+            if existing["status"] == "abandoned":
+                raise AppError("request_expired", "Lượt trước đã hết hạn. Hãy bắt đầu lượt mới.", 409)
+        return self._record_punch(
+            session.employee_id,
+            request_id,
+            action,
+            model_id=session.model_id,
+            faces=list(session.faces),
+            distance=session.distance,
+        )
+
+    def recognize(self, raw: bytes, request_id: str, action: str = "auto"):
+        previous = self.request_status(request_id)
+        if previous and previous["status"] == "confirmed":
+            return previous
+        if previous and previous["status"] == "abandoned":
+            raise AppError("request_expired", "Lượt trước đã hết hạn. Hãy bắt đầu lượt mới.", 409)
+        faces, match = self._match_live_face(raw)
         if match is None:
             return dict(
                 faces=faces,
@@ -190,19 +432,12 @@ class AttendanceApplication:
                 action=None,
                 replayed=False,
             )
-        request = self.store.reserve(
-            request_id, match[0], action, self.clock(), self.vision.model_id, dict(faces=faces, distance=match[1])
+        employee, distance = match
+        return self._record_punch(
+            employee["employee_id"],
+            request_id,
+            action,
+            model_id=self.vision.model_id,
+            faces=faces,
+            distance=float(distance),
         )
-        if request["status"] == "abandoned":
-            raise AppError("request_expired", "Lượt trước đã hết hạn. Hãy bắt đầu lượt mới.", 409)
-        if request["status"] == "confirmed":
-            result = {**request["result"], "replayed": True}
-        else:
-            path = self.photos.save(request, analysis.jpeg())
-            result = self.store.complete(request_id, path)
-        with self._receipt_lock:
-            self._receipts[request_id] = (monotonic(), result)
-            self._receipts.move_to_end(request_id)
-            while len(self._receipts) > 1000:
-                self._receipts.popitem(last=False)
-        return result

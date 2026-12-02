@@ -76,6 +76,17 @@ class RuntimeTests(unittest.TestCase):
             files={"image": ("frame.jpg", b"fake", "image/jpeg")},
         )
 
+    def test_custom_employee_code_and_validation(self):
+        def register(code, name):
+            return self.client.post("/api/employees", data={"name": name, "consent": "true", "employee_code": code}, files={"image": ("test.jpg", b"fake", "image/jpeg")})
+        self.assertEqual(register("bad code", "Invalid").json()["code"], "invalid_employee_id")
+        saved = register("NV001", "First")
+        self.assertEqual(saved.status_code, 201)
+        self.assertEqual(saved.json()["employee_id"], "NV001")
+        self.assertEqual(self.client.get("/api/employees").json()[0]["employee_id"], "NV001")
+        self.vision.vector = np.roll(self.vision.vector, 1)
+        self.assertEqual(register("NV001", "Second").status_code, 409)
+
     def test_uptime_probe_supports_get_and_head_without_database_or_inference(self):
         core = self.client.app.state.core
         with patch.object(core.store, "check_health", side_effect=AssertionError("Liveness must not query storage")):
@@ -106,7 +117,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(checkout["departed_at"], self.now.isoformat())
         self.now += timedelta(hours=1)
         self.assertEqual(self.punch().json()["attendance"][0], checkout)
-        self.assertEqual(len(list(self.settings.data_dir.rglob("*.jpg"))), 2)
+        self.assertEqual(len(list(self.settings.data_dir.rglob("*.jpg"))), 0)
 
     def test_guided_enrollment_requires_all_named_poses_and_consent(self):
         import json
@@ -280,7 +291,7 @@ class RuntimeTests(unittest.TestCase):
         result = self.punch().json()
         self.assertIsNone(result["attendance"][0]["departed_at"])
         self.assertEqual(result["attendance_updated"], [])
-        self.assertEqual(len(list(self.settings.data_dir.rglob("*.jpg"))), 1)
+        self.assertEqual(len(list(self.settings.data_dir.rglob("*.jpg"))), 0)
 
     def test_receipt_survives_restart_and_skips_model(self):
         self.enroll()
@@ -315,28 +326,22 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.punch().json()["status"], "unmatched")
         self.assertFalse(self.client.get("/api/employees").json()[0]["is_arrive"])
 
-    def test_photo_failure_keeps_pending_and_retry_finishes_once(self):
+    def test_punch_does_not_save_photo(self):
         self.enroll()
-        key = str(uuid4())
         photos = self.client.app.state.core.photos
-        with patch.object(photos, "save", side_effect=AppError("storage_unavailable", "Unavailable", 503)):
-            self.assertEqual(self.punch(key).status_code, 503)
-        self.assertEqual(self.client.get(f"/api/recognition-requests/{key}").json()["status"], "pending")
-        self.assertFalse(self.client.get("/api/employees").json()[0]["is_arrive"])
-        self.assertEqual(self.punch(key).json()["status"], "confirmed")
-        self.assertEqual(len(list(self.settings.data_dir.rglob("*.jpg"))), 1)
+        with patch.object(photos, "save", side_effect=AssertionError("photo must not be saved")):
+            self.assertEqual(self.punch().json()["status"], "confirmed")
+        self.assertEqual(list(self.settings.data_dir.rglob("*.jpg")), [])
 
-    def test_db_failure_after_photo_does_not_replace_evidence_on_retry(self):
+    def test_db_failure_keeps_pending_and_retry_finishes_once(self):
         self.enroll()
         key = str(uuid4())
         store = self.client.app.state.core.store
         with patch.object(store, "complete", side_effect=AppError("storage_unavailable", "Unavailable", 503)):
             self.assertEqual(self.punch(key).status_code, 503)
-        path = next(self.settings.data_dir.rglob("*.jpg"))
-        original = path.read_bytes()
-        self.vision.color = 20
+        self.assertEqual(self.client.get(f"/api/recognition-requests/{key}").json()["status"], "pending")
         self.assertEqual(self.punch(key).json()["status"], "confirmed")
-        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(list(self.settings.data_dir.rglob("*.jpg")), [])
 
     def test_concurrent_distinct_intents_do_not_turn_arrival_into_departure(self):
         self.enroll()
@@ -396,23 +401,245 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(self.punch().status_code, 200)
             self.assertEqual(self.client.get("/api/employees").status_code, 200)
 
-    def test_kiosk_cannot_enroll_but_can_list_and_punch(self):
+    def test_kiosk_cannot_read_other_employees_or_admin_endpoints_but_can_identify(self):
         self.client.__exit__(None, None, None)
         admin, kiosk = "a" * 32, "k" * 32
         self.client = self.start(replace(self.settings, admin_key=admin, kiosk_key=kiosk))
         self.assertEqual(self.client.get("/api/employees").status_code, 401)
+        self.assertEqual(self.client.get("/api/identify/status").status_code, 401)
+        self.assertEqual(self.client.get("/api/me").status_code, 401)
+
         self.client.headers["Authorization"] = "Bearer " + kiosk
         self.assertEqual(self.client.get("/api/session").json()["role"], "kiosk")
+        self.assertEqual(
+            self.client.get("/api/identify/status").json(),
+            {"has_employees": False, "has_compatible_employees": False},
+        )
         self.assertEqual(self.enroll().status_code, 403)
-        self.assertEqual(self.client.get("/api/employees").status_code, 200)
+        self.assertEqual(self.client.get("/api/employees").status_code, 403)
+        self.assertEqual(self.client.get("/api/attendance").status_code, 403)
+        self.assertEqual(self.client.get("/api/attendance/records").status_code, 403)
+        self.assertEqual(self.client.get("/api/attendance/records", params={"start": "2026-11-01"}).status_code, 403)
+        self.assertEqual(self.punch().status_code, 403)
+        self.assertEqual(self.client.get(f"/api/recognition-requests/{uuid4()}").status_code, 403)
+
         self.client.headers["Authorization"] = "Bearer " + admin
         self.assertEqual(self.enroll().status_code, 201)
+        self.assertEqual(self.client.get("/api/employees").status_code, 200)
+        self.assertEqual(self.client.get("/api/attendance").status_code, 200)
+        self.assertEqual(self.client.get("/api/attendance/records", params={"start": "2026-11-01"}).status_code, 200)
+
+        self.client.headers["Authorization"] = "Bearer " + kiosk
+        self.assertEqual(
+            self.client.get("/api/identify/status").json(),
+            {"has_employees": True, "has_compatible_employees": True},
+        )
+        identified = self.client.post("/api/identify", files={"image": ("frame.jpg", b"fake", "image/jpeg")})
+        self.assertEqual(identified.status_code, 200)
+        self.assertEqual(identified.json()["status"], "identified")
+
+    def test_attendance_records_list_only_saved_punches_without_private_fields(self):
+        self.assertEqual(self.client.get("/api/attendance/records").json()["records"], [])
+        self.enroll()
+        self.assertEqual(self.client.get("/api/attendance/records").json()["records"], [])
+        self.punch()
+        self.now += timedelta(hours=8)
+        self.punch()
+        previous = self.now
+        self.now += timedelta(days=1)
+        self.punch()
+        today = self.client.get("/api/attendance/records").json()
+        self.assertEqual([row["status"] for row in today["records"]], ["working"])
+        history = self.client.get(
+            "/api/attendance/records", params={"start": previous.date().isoformat(), "end": self.now.date().isoformat()}
+        ).json()
+        self.assertEqual([row["status"] for row in history["records"]], ["working", "completed"])
+        self.assertFalse(history["truncated"])
+        row = history["records"][1]
+        self.assertEqual(set(row), {"attendance_date", "employee_id", "name", "arrived_at", "departed_at", "status"})
+        self.assertEqual(row["name"], "Nguyễn Kiểm Thử")
+        self.assertEqual(self.client.get("/api/attendance/records", params={"start": "2026-11-20", "end": "2026-11-01"}).status_code, 422)
+        self.assertEqual(self.client.get("/api/attendance/records", params={"start": "2026-01-01", "end": "2026-12-31"}).status_code, 422)
+
+    def test_identify_does_not_write_attendance_and_enforces_liveness(self):
+        self.enroll(name="Alice")
+        self.vision.spoof = True
+        self.assertEqual(
+            self.client.post("/api/identify", files={"image": ("frame.jpg", b"fake", "image/jpeg")}).status_code, 403
+        )
+        self.vision.spoof = False
+        self.vision.count = 2
+        self.assertEqual(
+            self.client.post("/api/identify", files={"image": ("frame.jpg", b"fake", "image/jpeg")}).status_code, 422
+        )
+        self.vision.count = 1
+        self.vision.vector = np.roll(self.vision.vector, 1)
+        unmatched = self.client.post("/api/identify", files={"image": ("frame.jpg", b"fake", "image/jpeg")}).json()
+        self.assertEqual(unmatched["status"], "unmatched")
+        self.assertIsNone(unmatched["session_token"])
+        self.vision.vector = np.eye(1, 512, dtype=np.float32).ravel()
+        identified = self.client.post("/api/identify", files={"image": ("frame.jpg", b"fake", "image/jpeg")}).json()
+        self.assertEqual(identified["status"], "identified")
+        self.assertTrue(identified["session_token"])
+        self.assertFalse(identified["employee"]["is_arrive"])
+        self.assertEqual(self.client.app.state.core.store.list_attendance(self.now.date().isoformat()), [])
+        with self.client.app.state.core.store.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM punch_requests").fetchone()[0], 0)
+
+    def test_personal_session_isolates_employees_and_binds_punch_and_history(self):
+        self.client.__exit__(None, None, None)
+        admin, kiosk = "a" * 32, "k" * 32
+        self.client = self.start(replace(self.settings, admin_key=admin, kiosk_key=kiosk))
+        self.client.headers["Authorization"] = "Bearer " + admin
+        alice_id = self.enroll(name="Alice").json()["employee_id"]
+        alice_vec = self.vision.vector.copy()
+        self.vision.vector = np.roll(alice_vec, 1)
+        bob_id = self.enroll(name="Bob").json()["employee_id"]
+        bob_vec = self.vision.vector.copy()
+
+        self.client.headers["Authorization"] = "Bearer " + kiosk
+        self.vision.vector = alice_vec
+        token_a = self.client.post("/api/identify", files={"image": ("a.jpg", b"fake", "image/jpeg")}).json()["session_token"]
+        self.vision.vector = bob_vec
+        token_b = self.client.post("/api/identify", files={"image": ("b.jpg", b"fake", "image/jpeg")}).json()["session_token"]
+        hdr_a = {"X-Employee-Session": token_a}
+        hdr_b = {"X-Employee-Session": token_b}
+
+        # Alice cannot forge employee_id or check out before checking in.
+        self.assertEqual(
+            self.client.post(
+                "/api/me/punch",
+                headers=hdr_a,
+                json={"request_id": str(uuid4()), "action": "in", "employee_id": bob_id},
+            ).status_code,
+            422,
+        )
+        refused = self.client.post(
+            "/api/me/punch", headers=hdr_a, json={"request_id": str(uuid4()), "action": "out"}
+        )
+        self.assertEqual((refused.status_code, refused.json()["code"]), (422, "arrival_required"))
+
+        # Alice checks in idempotently, waits cooldown, then checks out.
+        req_a = str(uuid4())
+        in_a = self.client.post("/api/me/punch", headers=hdr_a, json={"request_id": req_a, "action": "in"}).json()
+        self.assertEqual(in_a["attendance"][0]["employee_id"], alice_id)
+        self.assertEqual(
+            self.client.post("/api/me/punch", headers=hdr_a, json={"request_id": req_a, "action": "in"}).json()["attendance"],
+            in_a["attendance"],
+        )
+        early = self.client.post("/api/me/punch", headers=hdr_a, json={"request_id": str(uuid4()), "action": "out"})
+        self.assertEqual((early.status_code, early.json()["code"]), (409, "punch_too_soon"))
+        self.now += timedelta(seconds=self.settings.min_punch_interval_seconds)
+        out_a = self.client.post("/api/me/punch", headers=hdr_a, json={"request_id": str(uuid4()), "action": "out"}).json()
+        self.assertEqual(out_a["action"], "out")
+        self.assertEqual(out_a["attendance"][0]["employee_id"], alice_id)
+
+        # Bob checks in; Alice cannot see Bob's history or receipt or reuse Bob's request_id.
+        req_b = str(uuid4())
+        in_b = self.client.post("/api/me/punch", headers=hdr_b, json={"request_id": req_b, "action": "in"}).json()
+        self.assertEqual(in_b["attendance"][0]["employee_id"], bob_id)
+
+        alice_history = self.client.get(
+            "/api/me/attendance/records", headers=hdr_a, params={"employee_id": bob_id}
+        ).json()
+        self.assertEqual([row["employee_id"] for row in alice_history["records"]], [alice_id])
+        bob_history = self.client.get(
+            "/api/me/attendance/records", headers=hdr_b, params={"employee_id": alice_id}
+        ).json()
+        self.assertEqual([row["employee_id"] for row in bob_history["records"]], [bob_id])
+        self.assertEqual(
+            self.client.get(f"/api/me/punch-requests/{req_b}", headers=hdr_a).json()["status"], "not_found"
+        )
+        self.assertEqual(
+            self.client.post("/api/me/punch", headers=hdr_a, json={"request_id": req_b, "action": "in"}).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.get(f"/api/me/punch-requests/{req_b}", headers=hdr_b).json()["status"], "confirmed"
+        )
+
+        # Personal token bound to kiosk station cannot be replayed on an admin station.
+        self.client.headers["Authorization"] = "Bearer " + admin
+        self.assertEqual(self.client.get("/api/me", headers=hdr_b).status_code, 401)
+
+    def test_personal_session_expiry_and_logout_revocation(self):
+        self.enroll(name="Alice")
+        self.assertEqual(self.client.get("/api/me").status_code, 401)
+        self.assertEqual(self.client.get("/api/me", headers={"X-Employee-Session": "invalid-token-123456"}).status_code, 401)
+
+        token = self.client.post("/api/identify", files={"image": ("a.jpg", b"fake", "image/jpeg")}).json()["session_token"]
+        hdr = {"X-Employee-Session": token}
+        self.assertEqual(self.client.get("/api/me", headers=hdr).status_code, 200)
+        self.now += timedelta(seconds=self.settings.personal_session_ttl_seconds)
+        expired = self.client.get("/api/me", headers=hdr)
+        self.assertEqual((expired.status_code, expired.json()["code"]), (401, "personal_session_expired"))
+        self.assertEqual(
+            self.client.post("/api/me/punch", headers=hdr, json={"request_id": str(uuid4()), "action": "in"}).status_code,
+            401,
+        )
+
+        token2 = self.client.post("/api/identify", files={"image": ("a.jpg", b"fake", "image/jpeg")}).json()["session_token"]
+        hdr2 = {"X-Employee-Session": token2}
+        self.assertEqual(self.client.post("/api/me/logout", headers=hdr2).json()["status"], "logged_out")
+        self.assertEqual(self.client.get("/api/me", headers=hdr2).status_code, 401)
+        self.assertEqual(self.client.get("/api/me/attendance/records", headers=hdr2).status_code, 401)
+
+    def test_development_admin_key_without_kiosk_defaults_to_kiosk_while_production_requires_auth(self):
+        self.client.__exit__(None, None, None)
+        admin = "a" * 32
+        self.client = self.start(replace(self.settings, environment="development", admin_key=admin, kiosk_key=""))
+
+        # Unauthenticated local development station runs strictly as kiosk.
+        self.assertEqual(self.client.get("/api/session").json(), {"role": "kiosk", "authentication_required": True})
+        self.assertEqual(self.client.get("/api/identify/status").status_code, 200)
+        self.assertEqual(self.client.get("/api/employees").status_code, 403)
+        self.assertEqual(self.client.get("/api/attendance").status_code, 403)
+        self.assertEqual(self.client.get("/api/attendance/records").status_code, 403)
+        self.assertEqual(self.enroll().status_code, 403)
+        self.assertEqual(self.punch().status_code, 403)
+
+        # Wrong Bearer token must be rejected with 401, never silently downgraded.
+        self.assertEqual(self.client.get("/api/session", headers={"Authorization": "Bearer wrong"}).status_code, 401)
+
+        # Valid admin key unlocks admin operations.
+        admin_hdr = {"Authorization": "Bearer " + admin}
+        self.assertEqual(
+            self.client.get("/api/session", headers=admin_hdr).json(),
+            {"role": "admin", "authentication_required": True},
+        )
+        enrolled = self.client.post(
+            "/api/employees",
+            headers=admin_hdr,
+            data={"name": "Alice", "consent": "true"},
+            files=[("image", ("test.jpg", b"fake", "image/jpeg"))],
+        )
+        self.assertEqual(enrolled.status_code, 201)
+        self.assertEqual(self.client.get("/api/employees", headers=admin_hdr).status_code, 200)
+        self.assertEqual(self.client.get("/api/attendance/records", headers=admin_hdr).status_code, 200)
+
+        # Local kiosk station can still run live identification and personal session endpoints.
+        identified = self.client.post("/api/identify", files={"image": ("frame.jpg", b"fake", "image/jpeg")})
+        self.assertEqual(identified.status_code, 200)
+        token = identified.json()["session_token"]
+        self.assertTrue(token)
+        self.assertEqual(self.client.get("/api/me", headers={"X-Employee-Session": token}).status_code, 200)
+        self.assertEqual(
+            self.client.get("/api/me/attendance/records", headers={"X-Employee-Session": token}).status_code, 200
+        )
+
+        # Production without a kiosk key still requires explicit authentication on every route.
+        self.client.__exit__(None, None, None)
+        self.client = self.start(replace(self.settings, environment="production", admin_key=admin, kiosk_key=""))
+        self.assertEqual(self.client.get("/api/session").status_code, 401)
+        self.assertEqual(self.client.get("/api/identify/status").status_code, 401)
+        self.assertEqual(self.client.get("/api/employees").status_code, 401)
+        self.assertEqual(self.client.get("/api/session", headers=admin_hdr).json()["role"], "admin")
 
     def test_expired_same_intent_is_abandoned_before_reopening_camera(self):
         self.enroll()
         request_id = str(uuid4())
         with patch.object(
-            self.client.app.state.core.photos, "save", side_effect=AppError("storage_unavailable", "Unavailable", 503)
+            self.client.app.state.core.store, "complete", side_effect=AppError("storage_unavailable", "Unavailable", 503)
         ):
             self.assertEqual(self.punch(request_id).status_code, 503)
         self.now += timedelta(seconds=121)
@@ -474,6 +701,70 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(len(record["face_profiles"][MODEL_ID][0]), 512)
         self.assertFalse(self.client.get("/api/employees").json()[0]["requires_reenrollment"])
 
+    def test_explicit_in_out_are_per_recognized_person_and_idempotent(self):
+        self.enroll(name="Alice")
+        alice = self.vision.vector.copy()
+        self.vision.vector = np.roll(alice, 1)
+        self.enroll(name="Bob")
+        bob = self.vision.vector.copy()
+
+        # Nobody has arrived: an explicit check-out is refused and nothing is written.
+        self.vision.vector = alice
+        refused = self.punch(action="out")
+        self.assertEqual((refused.status_code, refused.json()["code"]), (422, "arrival_required"))
+        self.assertEqual(self.client.app.state.core.store.list_attendance(self.now.date().isoformat()), [])
+
+        # Alice checks in; repeating the same intent or another "in" never moves her arrival.
+        key = str(uuid4())
+        arrival = self.punch(key, action="in").json()
+        self.assertEqual(arrival["action"], "in")
+        self.assertEqual(self.punch(key, action="in").json()["attendance"], arrival["attendance"])
+        self.now += timedelta(minutes=5)
+        again = self.punch(action="in").json()
+        self.assertEqual(again["attendance"][0]["arrived_at"], arrival["attendance"][0]["arrived_at"])
+        self.assertIsNone(again["attendance"][0]["departed_at"])
+
+        # Bob has not arrived, so he cannot check out even while Alice is inside.
+        self.vision.vector = bob
+        self.assertEqual(self.punch(action="out").status_code, 422)
+        rows = {row["employee_id"]: row for row in self.client.get("/api/employees").json()}
+        self.assertEqual([row["is_arrive"] for row in rows.values()], [True, False])
+
+        # Alice checks out once; replaying the request keeps the first departure time.
+        self.vision.vector = alice
+        out_key = str(uuid4())
+        departure = self.punch(out_key, action="out").json()
+        self.assertEqual(departure["action"], "out")
+        self.assertEqual(departure["attendance"][0]["departed_at"], self.now.isoformat())
+        self.now += timedelta(hours=1)
+        replay = self.punch(out_key, action="out").json()
+        self.assertEqual(replay["attendance"][0]["departed_at"], departure["attendance"][0]["departed_at"])
+        self.assertEqual(self.punch(action="out").json()["attendance"][0]["departed_at"], departure["attendance"][0]["departed_at"])
+
+    def test_explicit_checkout_waits_for_cooldown_without_writing(self):
+        self.enroll()
+        self.punch(action="in")
+        early = self.punch(action="out")
+        self.assertEqual((early.status_code, early.json()["code"]), (409, "punch_too_soon"))
+        row = self.client.get("/api/employees").json()[0]
+        self.assertIsNone(row["departed_at"])
+        core = self.client.app.state.core
+        with core.store.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM punch_requests WHERE action='out'").fetchone()[0], 0)
+        self.now += timedelta(seconds=self.settings.min_punch_interval_seconds)
+        self.assertEqual(self.punch(action="out").json()["action"], "out")
+
+    def test_explicit_actions_reject_unknown_unmatched_and_spoof_without_writing(self):
+        self.enroll()
+        self.assertEqual(self.punch(action="leave").status_code, 422)
+        self.vision.vector = np.roll(self.vision.vector, 1)
+        self.assertEqual(self.punch(action="in").json()["status"], "unmatched")
+        self.assertEqual(self.punch(action="out").json()["status"], "unmatched")
+        self.vision.vector = np.eye(1, 512, dtype=np.float32).ravel()
+        self.vision.spoof = True
+        self.assertEqual(self.punch(action="in").status_code, 403)
+        self.assertEqual(self.client.app.state.core.store.list_attendance(self.now.date().isoformat()), [])
+
     def test_checkout_requires_arrival_and_midnight_starts_new_day(self):
         self.enroll()
         self.assertEqual(self.punch(action="out").status_code, 422)
@@ -533,6 +824,15 @@ class GalleryAndVisionTests(unittest.TestCase):
             Settings(environment="production")
         with self.assertRaises(ValueError):
             Settings(admin_key="x" * 32, kiosk_key="x" * 32)
+
+    def test_short_admin_code_is_allowed_only_in_local_development(self):
+        self.assertEqual(Settings(environment="development", admin_key="123456").admin_key, "123456")
+        with self.assertRaises(ValueError):
+            Settings(environment="development", admin_key="12345")
+        with self.assertRaises(ValueError):
+            Settings(environment="production", admin_key="123456")
+        with self.assertRaises(ValueError):
+            Settings(environment="development", admin_key="123456", kiosk_key="k" * 5)
 
 
 if __name__ == "__main__":

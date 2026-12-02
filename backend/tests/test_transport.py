@@ -51,6 +51,28 @@ class TransportTests(unittest.TestCase):
             store.complete(str(uuid4()), "test.jpg")
         self.assertEqual(result.exception.code, "punch_pending")
 
+    def test_attendance_range_is_read_only_bounded_projection(self):
+        calls = []
+
+        def handler(request):
+            calls.append(request)
+            return httpx.Response(200, json=[])
+
+        store = SupabaseStore(self.client(handler))
+        self.assertEqual(store.list_attendance_range("2026-11-01", "2026-11-14", 501), [])
+        request = calls[0]
+        self.assertEqual(request.method, "GET")
+        self.assertEqual(request.url.params.get_list("attendance_date"), ["gte.2026-11-01", "lte.2026-11-14"])
+        self.assertEqual(request.url.params["select"], "attendance_date,employee_id,arrived_at,departed_at")
+        self.assertEqual(request.url.params["limit"], "501")
+
+        self.assertEqual(store.list_attendance_range("2026-11-01", "2026-11-14", 501, employee_id="emp_001"), [])
+        self.assertEqual(calls[1].url.params["employee_id"], "eq.emp_001")
+        self.assertIsNone(store.get_employee_attendance("2026-11-14", "emp_001"))
+        self.assertEqual(calls[2].url.params["attendance_date"], "eq.2026-11-14")
+        self.assertEqual(calls[2].url.params["employee_id"], "eq.emp_001")
+        self.assertEqual(calls[2].url.params["limit"], "1")
+
     def test_gallery_paginates_and_bad_remote_data_fails_closed(self):
         def handler(request):
             return httpx.Response(

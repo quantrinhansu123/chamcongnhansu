@@ -18,10 +18,16 @@ from backend.logging_config import configure_logging
 from .errors import AppError
 from .photos import LocalPhotos, SupabasePhotos
 from .quality import quality_policy
-from .service import AttendanceApplication
+from .service import AttendanceApplication, PersonalSession
 from .schemas import (
+    AttendanceRecords,
     EmployeeAttendance,
     EmployeeCreated,
+    IdentifyResponse,
+    IdentifyStatus,
+    LogoutResponse,
+    PersonalPunchRequest,
+    PersonalSessionProfile,
     RecognitionResponse,
     PendingRequest,
     Session,
@@ -166,19 +172,40 @@ def create_app(settings: Settings | None = None, *, vision=None, store=None, pho
         if not settings.admin_key:
             return "admin"
         value = request.headers.get("authorization", "")
+        if not value:
+            # Local development without a separate kiosk key runs as kiosk by default;
+            # production and dual-key setups always require an explicit Bearer key.
+            if settings.environment == "development" and not settings.kiosk_key:
+                return "kiosk"
+            raise AppError("authentication_required", "Nhập mã truy cập của trạm để tiếp tục.", 401)
         token = value[7:] if value.startswith("Bearer ") else ""
         if hmac.compare_digest(token.encode(), settings.admin_key.encode()):
             return "admin"
         if settings.kiosk_key and hmac.compare_digest(token.encode(), settings.kiosk_key.encode()):
             return "kiosk"
-        raise AppError("authentication_required", "Nhập mã truy cập của trạm để tiếp tục.", 401)
+        raise AppError("authentication_required", "Mã truy cập không đúng. Vui lòng kiểm tra lại.", 401)
 
     def admin(current: Annotated[str, Depends(role)]):
         if current != "admin":
-            raise AppError("admin_required", "Chỉ quản trị viên được cập nhật hồ sơ khuôn mặt.", 403)
+            raise AppError("admin_required", "Chỉ quản trị viên được thực hiện thao tác này.", 403)
 
     def core(request: Request):
         return request.app.state.core
+
+    def personal_session(
+        request: Request,
+        current: Annotated[AttendanceApplication, Depends(core)],
+        user: Annotated[str, Depends(role)],
+    ) -> PersonalSession:
+        return current.require_personal_session(request.headers.get("x-employee-session"), user)
+
+    def date_range(today: Date, start: Date | None, end: Date | None) -> tuple[Date, Date]:
+        start, end = start or end or today, end or start or today
+        if start > end:
+            raise AppError("invalid_range", "Ngày bắt đầu không được sau ngày kết thúc.", 422)
+        if (end - start).days > 92:
+            raise AppError("range_too_large", "Chỉ xem tối đa 93 ngày mỗi lần.", 422)
+        return start, end
 
     def read_images(files: list[UploadFile]):
         try:
@@ -248,13 +275,81 @@ def create_app(settings: Settings | None = None, *, vision=None, store=None, pho
         images = read_images([image] + ([reference] if reference else []))
         return current.validate_enrollment(images[0][1], consent, pose, images[1][1] if reference else None)
 
-    @application.get("/api/employees", dependencies=[Depends(role)], response_model=list[EmployeeAttendance])
+    @application.get("/api/identify/status", dependencies=[Depends(role)], response_model=IdentifyStatus)
+    def identify_status(current: Annotated[AttendanceApplication, Depends(core)]):
+        return current.identify_status()
+
+    @application.post("/api/identify", response_model=IdentifyResponse)
+    def identify(
+        current: Annotated[AttendanceApplication, Depends(core)],
+        user: Annotated[str, Depends(role)],
+        image: Annotated[UploadFile, File()],
+    ):
+        return current.identify(read_images([image])[0][1], user)
+
+    @application.get("/api/me", response_model=PersonalSessionProfile)
+    def personal_profile(
+        current: Annotated[AttendanceApplication, Depends(core)],
+        active: Annotated[PersonalSession, Depends(personal_session)],
+    ):
+        return current.personal_profile(active)
+
+    @application.get("/api/me/attendance/records", response_model=AttendanceRecords)
+    def personal_attendance_records(
+        current: Annotated[AttendanceApplication, Depends(core)],
+        active: Annotated[PersonalSession, Depends(personal_session)],
+        start: Date | None = None,
+        end: Date | None = None,
+    ):
+        start, end = date_range(current.clock().date(), start, end)
+        return current.personal_attendance_records(active, start.isoformat(), end.isoformat(), 500)
+
+    @application.post("/api/me/punch", response_model=RecognitionResponse)
+    def personal_punch(
+        payload: PersonalPunchRequest,
+        current: Annotated[AttendanceApplication, Depends(core)],
+        active: Annotated[PersonalSession, Depends(personal_session)],
+    ):
+        return current.personal_punch(active, str(payload.request_id), payload.action)
+
+    @application.get(
+        "/api/me/punch-requests/{request_id}",
+        response_model=RecognitionResponse | PendingRequest,
+    )
+    def personal_receipt(
+        request_id: UUID,
+        current: Annotated[AttendanceApplication, Depends(core)],
+        active: Annotated[PersonalSession, Depends(personal_session)],
+    ):
+        return current.personal_request_status(active, str(request_id)) or {
+            "request_id": str(request_id),
+            "status": "not_found",
+        }
+
+    @application.post("/api/me/logout", response_model=LogoutResponse)
+    def personal_logout(
+        request: Request,
+        current: Annotated[AttendanceApplication, Depends(core)],
+        user: Annotated[str, Depends(role)],
+    ):
+        return current.revoke_personal_session(request.headers.get("x-employee-session"), user)
+
+    @application.get("/api/employees", dependencies=[Depends(admin)], response_model=list[EmployeeAttendance])
     def employees(current: Annotated[AttendanceApplication, Depends(core)]):
         return current.employees()
 
-    @application.get("/api/attendance", dependencies=[Depends(role)], response_model=list[EmployeeAttendance])
+    @application.get("/api/attendance", dependencies=[Depends(admin)], response_model=list[EmployeeAttendance])
     def attendance(current: Annotated[AttendanceApplication, Depends(core)], date: Date | None = None):
         return current.employees(date.isoformat() if date else None)
+
+    @application.get("/api/attendance/records", dependencies=[Depends(admin)], response_model=AttendanceRecords)
+    def attendance_records(
+        current: Annotated[AttendanceApplication, Depends(core)],
+        start: Date | None = None,
+        end: Date | None = None,
+    ):
+        start, end = date_range(current.clock().date(), start, end)
+        return current.attendance_records(start.isoformat(), end.isoformat(), 500)
 
     @application.post("/api/employees", status_code=201, dependencies=[Depends(admin)], response_model=EmployeeCreated)
     def enroll(
@@ -264,9 +359,10 @@ def create_app(settings: Settings | None = None, *, vision=None, store=None, pho
         consent: Annotated[bool, Form()] = False,
         capture_mode: Annotated[Literal["upload", "guided"], Form()] = "upload",
         pose_labels: Annotated[str, Form()] = "",
+        employee_code: Annotated[str | None, Form()] = None,
     ):
         return current.enroll(
-            name, read_images(image), consent, capture_mode=capture_mode, pose_labels=poses(pose_labels)
+            name, read_images(image), consent, new_employee_id=employee_code, capture_mode=capture_mode, pose_labels=poses(pose_labels)
         )
 
     @application.put("/api/employees/{employee_id}/face", dependencies=[Depends(admin)], response_model=EmployeeCreated)
@@ -283,7 +379,7 @@ def create_app(settings: Settings | None = None, *, vision=None, store=None, pho
             name, read_images(image), consent, employee_id, capture_mode=capture_mode, pose_labels=poses(pose_labels)
         )
 
-    @application.post("/api/recognize", dependencies=[Depends(role)], response_model=RecognitionResponse)
+    @application.post("/api/recognize", dependencies=[Depends(admin)], response_model=RecognitionResponse)
     def recognize(
         current: Annotated[AttendanceApplication, Depends(core)],
         image: Annotated[UploadFile, File()],
@@ -294,7 +390,7 @@ def create_app(settings: Settings | None = None, *, vision=None, store=None, pho
 
     @application.get(
         "/api/recognition-requests/{request_id}",
-        dependencies=[Depends(role)],
+        dependencies=[Depends(admin)],
         response_model=RecognitionResponse | PendingRequest,
     )
     def receipt(request_id: UUID, current: Annotated[AttendanceApplication, Depends(core)]):
@@ -306,7 +402,7 @@ def create_app(settings: Settings | None = None, *, vision=None, store=None, pho
         allow_origins=list(settings.cors_origins),
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "X-Employee-Session"],
     )
     return application
 

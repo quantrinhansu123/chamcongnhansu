@@ -89,6 +89,36 @@ class SupabaseStore:
             raise unavailable()
         return rows
 
+    def get_employee_attendance(self, day, employee_id):
+        rows = self._call(
+            "GET",
+            "attendance",
+            params=[
+                ("select", "attendance_date,employee_id,arrived_at,departed_at"),
+                ("attendance_date", f"eq.{day}"),
+                ("employee_id", f"eq.{employee_id}"),
+                ("limit", "1"),
+            ],
+        )
+        if not isinstance(rows, list):
+            raise unavailable()
+        return rows[0] if rows else None
+
+    def list_attendance_range(self, start, end, limit, *, employee_id=None):
+        params = [
+            ("select", "attendance_date,employee_id,arrived_at,departed_at"),
+            ("attendance_date", f"gte.{start}"),
+            ("attendance_date", f"lte.{end}"),
+            ("order", "attendance_date.desc,arrived_at.desc,employee_id.asc"),
+            ("limit", str(limit)),
+        ]
+        if employee_id is not None:
+            params.append(("employee_id", f"eq.{employee_id}"))
+        rows = self._call("GET", "attendance", params=params)
+        if not isinstance(rows, list):
+            raise unavailable()
+        return rows
+
     def get_request(self, request_id):
         rows = self._call(
             "GET", "punch_requests", params={"select": "*", "request_id": f"eq.{request_id}", "limit": "1"}

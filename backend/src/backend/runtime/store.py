@@ -163,6 +163,33 @@ class SqliteStore:
                 for row in db.execute("SELECT * FROM attendance WHERE attendance_date=? ORDER BY arrived_at", (day,))
             ]
 
+    def get_employee_attendance(self, day: str, employee_id: str) -> dict | None:
+        with self.connection() as db:
+            row = db.execute(
+                "SELECT attendance_date,employee_id,arrived_at,departed_at FROM attendance "
+                "WHERE attendance_date=? AND employee_id=?",
+                (day, employee_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_attendance_range(self, start: str, end: str, limit: int, *, employee_id: str | None = None) -> list[dict]:
+        with self.connection() as db:
+            if employee_id is not None:
+                rows = db.execute(
+                    "SELECT attendance_date,employee_id,arrived_at,departed_at FROM attendance "
+                    "WHERE employee_id=? AND attendance_date>=? AND attendance_date<=? "
+                    "ORDER BY attendance_date DESC, arrived_at DESC LIMIT ?",
+                    (employee_id, start, end, limit),
+                )
+            else:
+                rows = db.execute(
+                    "SELECT attendance_date,employee_id,arrived_at,departed_at FROM attendance "
+                    "WHERE attendance_date>=? AND attendance_date<=? "
+                    "ORDER BY attendance_date DESC, arrived_at DESC, employee_id LIMIT ?",
+                    (start, end, limit),
+                )
+            return [dict(row) for row in rows]
+
     @staticmethod
     def _request(row) -> dict | None:
         if row is None:
@@ -267,7 +294,7 @@ class SqliteStore:
             )
             return request
 
-    def complete(self, request_id: str, photo_path: str) -> dict:
+    def complete(self, request_id: str, photo_path: str | None) -> dict:
         with self.connection(write=True) as db:
             request = self._request(
                 db.execute("SELECT * FROM punch_requests WHERE request_id=?", (request_id,)).fetchone()

@@ -1,7 +1,8 @@
 """Public HTTP contracts. Biometric profiles and internal photo paths stay private."""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
@@ -17,6 +18,22 @@ class EmployeeAttendance(PublicModel):
     arrived_at: datetime | None
     departed_at: datetime | None
     requires_reenrollment: bool
+
+
+class AttendanceRecord(PublicModel):
+    attendance_date: date
+    employee_id: str
+    name: str
+    arrived_at: datetime
+    departed_at: datetime | None
+    status: Literal["working", "completed"]
+
+
+class AttendanceRecords(PublicModel):
+    start: date
+    end: date
+    truncated: bool
+    records: list[AttendanceRecord]
 
 
 class EmployeeCreated(PublicModel):
@@ -53,6 +70,33 @@ class RecognitionResponse(PublicModel):
 class PendingRequest(PublicModel):
     request_id: str
     status: Literal["pending", "abandoned", "not_found"]
+
+
+class IdentifyStatus(PublicModel):
+    has_employees: bool
+    has_compatible_employees: bool
+
+
+class IdentifyResponse(PublicModel):
+    status: Literal["identified", "unmatched"]
+    faces: list[RecognizedFace]
+    employee: EmployeeAttendance | None
+    session_token: str | None
+    expires_at: datetime | None
+
+
+class PersonalSessionProfile(PublicModel):
+    employee: EmployeeAttendance
+    expires_at: datetime
+
+
+class PersonalPunchRequest(PublicModel):
+    request_id: UUID
+    action: Literal["in", "out"]
+
+
+class LogoutResponse(PublicModel):
+    status: Literal["logged_out"]
 
 
 class Session(PublicModel):
