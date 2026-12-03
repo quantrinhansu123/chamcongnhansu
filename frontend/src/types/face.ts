@@ -98,3 +98,45 @@ export type RecognitionState =
   | 'no-face'
   | 'spoof-detected'
   | 'backend-error'
+
+export type MonthlySummaryMetricKey = 'work_units' | 'late_hours' | 'absent_days'
+
+export interface PersonalMonthlyMetric {
+  key: MonthlySummaryMetricKey
+  label: string
+  value: string | null
+  unit?: string
+  detail: string
+  status: 'pending_rules' | 'ready'
+  badgeText: string
+  badgeType: 'gray' | 'cool-gray' | 'warm-gray' | 'red'
+}
+
+export interface PersonalMonthlySummaryResponse {
+  month: string
+  start: string
+  end: string
+  workday_start: string
+  workday_end: string
+  saturday_start: string
+  saturday_end: string
+  recorded_days: number
+  completed_days: number
+  incomplete_days: number
+  sunday_recorded_days: number
+  work_units: number
+  full_workdays: number
+  half_workdays: number
+  late_days: number
+  late_minutes: number
+  late_seconds: number
+  early_leave_days: number
+  early_leave_minutes: number
+  unrecorded_workdays: number
+  evaluated_workdays: number
+  evaluation_start: string | null
+  evaluation_end: string | null
+  employee_created_date: string | null
+  today_pending_cutoff: boolean
+  truncated: boolean
+}

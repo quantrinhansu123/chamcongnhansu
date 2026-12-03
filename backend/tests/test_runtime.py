@@ -1,6 +1,6 @@
 import concurrent.futures
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 import tempfile
@@ -617,6 +617,414 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "FACE_ADMIN_API_KEY of at least 32"):
             replace(settings, production_api_key_min_length=32)
 
+    def test_personal_monthly_summary_work_units_late_hours_and_employee_isolation(self):
+        tz = ZoneInfo(self.settings.timezone)
+        alice = self.vision.vector.copy()
+        self.now = datetime(2026, 11, 1, 7, 0, 0, tzinfo=tz)
+        self.enroll(name="Alice")
+        bob = np.roll(alice, 1)
+        self.vision.vector = bob
+        self.enroll(name="Bob")
+
+        self.vision.vector = alice
+        for arrived_at, departed_at in (
+            (datetime(2026, 11, 2, 7, 59, 59, tzinfo=tz), datetime(2026, 11, 2, 17, 5, 0, tzinfo=tz)),
+            (datetime(2026, 11, 3, 8, 0, 0, tzinfo=tz), datetime(2026, 11, 3, 17, 0, 0, tzinfo=tz)),
+            (datetime(2026, 11, 4, 8, 15, 0, tzinfo=tz), None),
+            (datetime(2026, 11, 7, 8, 30, 0, tzinfo=tz), datetime(2026, 11, 7, 12, 0, 0, tzinfo=tz)),
+            (datetime(2026, 11, 8, 9, 0, 0, tzinfo=tz), datetime(2026, 11, 8, 11, 0, 0, tzinfo=tz)),
+        ):
+            self.now = arrived_at
+            self.assertEqual(self.punch(action="in").status_code, 200)
+            if departed_at is not None:
+                self.now = departed_at
+                self.assertEqual(self.punch(action="out").status_code, 200)
+
+        self.vision.vector = bob
+        self.now = datetime(2026, 11, 5, 10, 0, 0, tzinfo=tz)
+        self.assertEqual(self.punch(action="in").status_code, 200)
+        self.now = datetime(2026, 11, 5, 17, 0, 0, tzinfo=tz)
+        self.assertEqual(self.punch(action="out").status_code, 200)
+
+        self.now = datetime(2026, 11, 9, 10, 0, 0, tzinfo=tz)
+        self.vision.vector = alice
+        alice_token = self.client.post("/api/identify", files={"image": ("a.jpg", b"fake", "image/jpeg")}).json()[
+            "session_token"
+        ]
+        alice_hdr = {"X-Employee-Session": alice_token}
+
+        self.vision.vector = bob
+        bob_token = self.client.post("/api/identify", files={"image": ("b.jpg", b"fake", "image/jpeg")}).json()[
+            "session_token"
+        ]
+        bob_hdr = {"X-Employee-Session": bob_token}
+
+        expected_alice = {
+            "month": "2026-11",
+            "start": "2026-11-01",
+            "end": "2026-11-09",
+            "workday_start": "08:00",
+            "workday_end": "17:00",
+            "saturday_start": "08:00",
+            "saturday_end": "12:00",
+            "recorded_days": 5,
+            "completed_days": 4,
+            "incomplete_days": 1,
+            "sunday_recorded_days": 1,
+            "work_units": 2.5,
+            "full_workdays": 2,
+            "half_workdays": 1,
+            "late_days": 2,
+            "late_minutes": 45,
+            "late_seconds": 2700,
+            "early_leave_days": 0,
+            "early_leave_minutes": 0,
+            "unrecorded_workdays": 2,
+            "evaluated_workdays": 6,
+            "evaluation_start": "2026-11-02",
+            "evaluation_end": "2026-11-07",
+            "employee_created_date": "2026-11-01",
+            "today_pending_cutoff": True,
+            "truncated": False,
+        }
+        alice_res = self.client.get("/api/me/attendance/summary?month=2026-11", headers=alice_hdr)
+        self.assertEqual(alice_res.status_code, 200, alice_res.text)
+        expected_alice["work_units"] = 2.4375
+        self.assertEqual(alice_res.json(), expected_alice)
+        self.assertEqual(self.client.get("/api/me/attendance/summary", headers=alice_hdr).json(), expected_alice)
+
+        bob_res = self.client.get("/api/me/attendance/summary?month=2026-11", headers=bob_hdr)
+        self.assertEqual(bob_res.status_code, 200)
+        self.assertEqual(bob_res.json()["work_units"], 0.75)
+        self.assertEqual(bob_res.json()["late_minutes"], 120)
+        self.assertEqual(bob_res.json()["late_seconds"], 7200)
+        self.assertEqual(bob_res.json()["early_leave_days"], 0)
+        self.assertEqual(bob_res.json()["early_leave_minutes"], 0)
+        self.assertEqual(bob_res.json()["unrecorded_workdays"], 5)
+
+        for bad_month, code in (("2026-13", "invalid_month"), ("bad", "invalid_month"), ("2026-12", "future_month")):
+            invalid = self.client.get(f"/api/me/attendance/summary?month={bad_month}", headers=alice_hdr)
+            self.assertEqual((invalid.status_code, invalid.json()["code"]), (422, code))
+
+        self.assertEqual(self.client.get("/api/me/attendance/summary").status_code, 401)
+        self.assertEqual(self.client.post("/api/me/logout", headers=bob_hdr).status_code, 200)
+        self.assertEqual(self.client.get("/api/me/attendance/summary", headers=bob_hdr).status_code, 401)
+        self.now += timedelta(seconds=self.settings.personal_session_ttl_seconds)
+        expired = self.client.get("/api/me/attendance/summary", headers=alice_hdr)
+        self.assertEqual((expired.status_code, expired.json()["code"]), (401, "personal_session_expired"))
+
+    def test_personal_monthly_summary_today_cutoff_weekday_saturday_sunday(self):
+        tz = ZoneInfo(self.settings.timezone)
+        self.now = datetime(2026, 11, 9, 7, 0, 0, tzinfo=tz)
+        self.enroll(name="Cutoff User")
+
+        # Weekday cutoff (17:00:00 inclusive still pending; 17:00:01 counted).
+        for check_at, expected_unrecorded, expected_pending in (
+            (datetime(2026, 11, 9, 16, 59, 59, tzinfo=tz), 0, True),
+            (datetime(2026, 11, 9, 17, 0, 0, tzinfo=tz), 0, True),
+            (datetime(2026, 11, 9, 17, 0, 1, tzinfo=tz), 1, False),
+        ):
+            self.now = check_at
+            token = self.client.post("/api/identify", files={"image": ("c.jpg", b"fake", "image/jpeg")}).json()[
+                "session_token"
+            ]
+            res = self.client.get(
+                "/api/me/attendance/summary?month=2026-11", headers={"X-Employee-Session": token}
+            )
+            self.assertEqual(res.status_code, 200, res.text)
+            data = res.json()
+            self.assertEqual(data["unrecorded_workdays"], expected_unrecorded)
+            self.assertEqual(data["today_pending_cutoff"], expected_pending)
+
+        # Saturday cutoff (12:00:00 inclusive still pending; 12:00:01 counted).
+        for check_at, expected_unrecorded, expected_pending, expected_end in (
+            (datetime(2026, 11, 14, 11, 59, 59, tzinfo=tz), 5, True, "2026-11-13"),
+            (datetime(2026, 11, 14, 12, 0, 0, tzinfo=tz), 5, True, "2026-11-13"),
+            (datetime(2026, 11, 14, 12, 0, 1, tzinfo=tz), 6, False, "2026-11-14"),
+        ):
+            self.now = check_at
+            token = self.client.post("/api/identify", files={"image": ("s.jpg", b"fake", "image/jpeg")}).json()[
+                "session_token"
+            ]
+            data = self.client.get(
+                "/api/me/attendance/summary?month=2026-11", headers={"X-Employee-Session": token}
+            ).json()
+            self.assertEqual(data["unrecorded_workdays"], expected_unrecorded)
+            self.assertEqual(data["today_pending_cutoff"], expected_pending)
+            self.assertEqual(data["evaluation_end"], expected_end)
+
+        # Sunday is excluded even late in the evening.
+        self.now = datetime(2026, 11, 15, 18, 0, 0, tzinfo=tz)
+        sun_token = self.client.post("/api/identify", files={"image": ("u.jpg", b"fake", "image/jpeg")}).json()[
+            "session_token"
+        ]
+        sun_data = self.client.get(
+            "/api/me/attendance/summary?month=2026-11", headers={"X-Employee-Session": sun_token}
+        ).json()
+        self.assertEqual(sun_data["unrecorded_workdays"], 6)
+        self.assertFalse(sun_data["today_pending_cutoff"])
+        self.assertEqual(sun_data["evaluation_end"], "2026-11-14")
+
+        # Punching in before shift end clears today_pending_cutoff without marking today unrecorded.
+        self.now = datetime(2026, 11, 16, 16, 0, 0, tzinfo=tz)
+        self.assertEqual(self.punch(action="in").status_code, 200)
+        mon_token = self.client.post("/api/identify", files={"image": ("m.jpg", b"fake", "image/jpeg")}).json()[
+            "session_token"
+        ]
+        mon_data = self.client.get(
+            "/api/me/attendance/summary?month=2026-11", headers={"X-Employee-Session": mon_token}
+        ).json()
+        self.assertEqual(mon_data["unrecorded_workdays"], 6)
+        self.assertFalse(mon_data["today_pending_cutoff"])
+
+    def test_personal_monthly_summary_created_at_scope_and_calendar_edges(self):
+        tz = ZoneInfo(self.settings.timezone)
+        core = self.client.app.state.core
+
+        # 1. Enrolled mid-month (Tue 2026-11-10 08:00): earlier days and prior months excluded.
+        mid_vec = self.vision.vector.copy()
+        self.now = datetime(2026, 11, 10, 8, 0, 0, tzinfo=tz)
+        self.enroll(name="Mid Month")
+        self.now = datetime(2026, 11, 14, 13, 0, 0, tzinfo=tz)
+        mid_token = self.client.post("/api/identify", files={"image": ("m.jpg", b"fake", "image/jpeg")}).json()[
+            "session_token"
+        ]
+        mid_hdr = {"X-Employee-Session": mid_token}
+        nov_mid = self.client.get("/api/me/attendance/summary?month=2026-11", headers=mid_hdr).json()
+        self.assertEqual(nov_mid["evaluation_start"], "2026-11-10")
+        self.assertEqual(nov_mid["evaluation_end"], "2026-11-14")
+        self.assertEqual(nov_mid["evaluated_workdays"], 5)
+        self.assertEqual(nov_mid["unrecorded_workdays"], 5)
+        self.assertEqual(nov_mid["employee_created_date"], "2026-11-10")
+
+        oct_mid = self.client.get("/api/me/attendance/summary?month=2026-10", headers=mid_hdr).json()
+        self.assertEqual(oct_mid["evaluated_workdays"], 0)
+        self.assertEqual(oct_mid["unrecorded_workdays"], 0)
+        self.assertIsNone(oct_mid["evaluation_start"])
+        self.assertIsNone(oct_mid["evaluation_end"])
+        self.assertEqual(oct_mid["employee_created_date"], "2026-11-10")
+
+        # 2. Enrolled after today's shift end (Tue 2026-11-10 18:00): enrollment day does not count against user.
+        after_vec = np.roll(mid_vec, 1)
+        self.vision.vector = after_vec
+        self.now = datetime(2026, 11, 10, 18, 0, 0, tzinfo=tz)
+        self.enroll(name="After Shift")
+        self.now = datetime(2026, 11, 10, 18, 30, 0, tzinfo=tz)
+        after_token = self.client.post("/api/identify", files={"image": ("f.jpg", b"fake", "image/jpeg")}).json()[
+            "session_token"
+        ]
+        after_data = self.client.get(
+            "/api/me/attendance/summary?month=2026-11", headers={"X-Employee-Session": after_token}
+        ).json()
+        self.assertEqual(after_data["evaluated_workdays"], 0)
+        self.assertEqual(after_data["unrecorded_workdays"], 0)
+
+        # 3. Legacy profile without created_at falls back to full month (regular & leap-year Feb).
+        legacy_vec = np.roll(mid_vec, 2)
+        core.store.create_employee(
+            dict(
+                employee_id="legacy_emp",
+                name="Legacy User",
+                image_filename="legacy.jpg",
+                face_encoding=legacy_vec.tolist(),
+                face_templates=[legacy_vec.tolist()],
+                face_model=MODEL_ID,
+            )
+        )
+        core.gallery.refresh()
+        self.vision.vector = legacy_vec
+        self.now = datetime(2026, 11, 14, 13, 0, 0, tzinfo=tz)
+        legacy_token = self.client.post("/api/identify", files={"image": ("l.jpg", b"fake", "image/jpeg")}).json()[
+            "session_token"
+        ]
+        legacy_hdr = {"X-Employee-Session": legacy_token}
+        feb_2026 = self.client.get("/api/me/attendance/summary?month=2026-02", headers=legacy_hdr).json()
+        self.assertIsNone(feb_2026["employee_created_date"])
+        self.assertEqual(feb_2026["evaluated_workdays"], 24)
+        self.assertEqual(feb_2026["unrecorded_workdays"], 24)
+        feb_2024 = self.client.get("/api/me/attendance/summary?month=2024-02", headers=legacy_hdr).json()
+        self.assertEqual(feb_2024["evaluated_workdays"], 25)
+        self.assertEqual(feb_2024["unrecorded_workdays"], 25)
+
+        # 4. Unreliable created_at newer than an existing attendance row falls back to month start.
+        carol_vec = np.roll(mid_vec, 3)
+        self.vision.vector = carol_vec
+        self.now = datetime(2026, 11, 10, 8, 0, 0, tzinfo=tz)
+        carol_id = self.enroll(name="Carol").json()["employee_id"]
+        with core.store.connection(write=True) as db:
+            db.execute(
+                "INSERT INTO attendance(attendance_date,employee_id,arrived_at,departed_at,last_distance) VALUES(?,?,?,?,?)",
+                ("2026-11-05", carol_id, datetime(2026, 11, 5, 8, 0, tzinfo=tz).isoformat(), None, 0.1),
+            )
+        self.now = datetime(2026, 11, 14, 13, 0, 0, tzinfo=tz)
+        carol_token = self.client.post("/api/identify", files={"image": ("r.jpg", b"fake", "image/jpeg")}).json()[
+            "session_token"
+        ]
+        carol_data = self.client.get(
+            "/api/me/attendance/summary?month=2026-11", headers={"X-Employee-Session": carol_token}
+        ).json()
+        self.assertIsNone(carol_data["employee_created_date"])
+        self.assertEqual(carol_data["evaluation_start"], "2026-11-02")
+        self.assertEqual(carol_data["evaluated_workdays"], 12)
+        self.assertEqual(carol_data["unrecorded_workdays"], 11)
+
+    def test_personal_monthly_summary_timezone_zero_grace_saturday_incomplete_and_privacy(self):
+        tz = ZoneInfo(self.settings.timezone)
+        core = self.client.app.state.core
+
+        tz_vec = self.vision.vector.copy()
+        other_vec = np.roll(tz_vec, 1)
+        self.vision.vector = other_vec
+        self.now = datetime(2026, 11, 1, 7, 0, 0, tzinfo=tz)
+        other_id = self.enroll(name="Other Emp").json()["employee_id"]
+
+        core.store.create_employee(
+            dict(
+                employee_id="tz_emp",
+                name="Timezone User",
+                image_filename="tz.jpg",
+                created_at="2026-11-09T17:30:00Z",  # 2026-11-10 00:30:00+07:00
+                face_encoding=tz_vec.tolist(),
+                face_templates=[tz_vec.tolist()],
+                face_model=MODEL_ID,
+            )
+        )
+        core.gallery.refresh()
+
+        with core.store.connection(write=True) as db:
+            for att_date, emp_id, arr, dep in (
+                ("2026-11-10", "tz_emp", "2026-11-10T01:00:00Z", "2026-11-10T10:00:00Z"),
+                ("2026-11-11", "tz_emp", "2026-11-11T01:00:01Z", "2026-11-11T10:00:00Z"),
+                ("2026-11-14", "tz_emp", "2026-11-14T01:10:00Z", None),
+                ("2026-11-12", other_id, "2026-11-12T02:30:00Z", "2026-11-12T10:00:00Z"),
+            ):
+                db.execute(
+                    "INSERT INTO attendance(attendance_date,employee_id,arrived_at,departed_at,last_distance) VALUES(?,?,?,?,?)",
+                    (att_date, emp_id, arr, dep, 0.1),
+                )
+
+        # UTC Z arrival, 08:00:01 zero-grace lateness, Saturday incomplete -> 0 work unit, and query-param isolation.
+        self.vision.vector = tz_vec
+        self.now = datetime(2026, 11, 14, 13, 0, 0, tzinfo=tz)
+        tz_token = self.client.post("/api/identify", files={"image": ("tz.jpg", b"fake", "image/jpeg")}).json()[
+            "session_token"
+        ]
+        tz_res = self.client.get(
+            f"/api/me/attendance/summary?month=2026-11&employee_id={other_id}",
+            headers={"X-Employee-Session": tz_token},
+        )
+        self.assertEqual(tz_res.status_code, 200, tz_res.text)
+        tz_data = tz_res.json()
+        self.assertEqual(tz_data["employee_created_date"], "2026-11-10")
+        self.assertEqual(tz_data["work_units"], 1.9979)
+        self.assertEqual(tz_data["full_workdays"], 2)
+        self.assertEqual(tz_data["half_workdays"], 0)
+        self.assertEqual(tz_data["incomplete_days"], 1)
+        self.assertEqual(tz_data["late_days"], 2)
+        self.assertEqual(tz_data["late_minutes"], 11)
+        self.assertEqual(tz_data["late_seconds"], 660)
+        self.assertEqual(tz_data["early_leave_days"], 0)
+        self.assertEqual(tz_data["early_leave_minutes"], 0)
+        self.assertEqual(tz_data["evaluation_start"], "2026-11-10")
+        self.assertEqual(tz_data["evaluation_end"], "2026-11-14")
+        self.assertEqual(tz_data["evaluated_workdays"], 5)
+        self.assertEqual(tz_data["unrecorded_workdays"], 2)
+
+        # Aware UTC server clock is converted to Asia/Ho_Chi_Minh for Saturday 12:00 cutoff.
+        self.vision.vector = other_vec
+        self.now = datetime(2026, 11, 14, 5, 0, 0, tzinfo=timezone.utc)  # 12:00:00+07:00
+        other_token = self.client.post("/api/identify", files={"image": ("o.jpg", b"fake", "image/jpeg")}).json()[
+            "session_token"
+        ]
+        before_cutoff = self.client.get(
+            "/api/me/attendance/summary?month=2026-11", headers={"X-Employee-Session": other_token}
+        ).json()
+        self.assertTrue(before_cutoff["today_pending_cutoff"])
+        self.assertEqual(before_cutoff["evaluation_end"], "2026-11-13")
+
+        self.now = datetime(2026, 11, 14, 5, 0, 1, tzinfo=timezone.utc)  # 12:00:01+07:00
+        after_cutoff = self.client.get(
+            "/api/me/attendance/summary?month=2026-11", headers={"X-Employee-Session": other_token}
+        ).json()
+        self.assertFalse(after_cutoff["today_pending_cutoff"])
+        self.assertEqual(after_cutoff["evaluation_end"], "2026-11-14")
+        self.assertEqual(after_cutoff["unrecorded_workdays"], before_cutoff["unrecorded_workdays"] + 1)
+
+        # Cross-station token replay is rejected with 401.
+        self.client.__exit__(None, None, None)
+        admin = "a" * 32
+        self.now = datetime(2026, 11, 14, 13, 0, 0, tzinfo=tz)
+        self.vision.vector = tz_vec
+        self.client = self.start(replace(self.settings, environment="development", admin_key=admin, kiosk_key=""))
+        admin_hdr = {"Authorization": "Bearer " + admin}
+        kiosk_token = self.client.post("/api/identify", files={"image": ("k.jpg", b"fake", "image/jpeg")}).json()[
+            "session_token"
+        ]
+        self.assertEqual(
+            self.client.get(
+                "/api/me/attendance/summary?month=2026-11",
+                headers={"X-Employee-Session": kiosk_token},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/me/attendance/summary?month=2026-11",
+                headers={**admin_hdr, "X-Employee-Session": kiosk_token},
+            ).status_code,
+            401,
+        )
+
+    def test_personal_monthly_summary_minute_rounding_early_leave_saturday_and_over_shift_clamp(self):
+        tz = ZoneInfo(self.settings.timezone)
+        core = self.client.app.state.core
+
+        self.now = datetime(2026, 11, 1, 7, 0, 0, tzinfo=tz)
+        emp_id = self.enroll(name="Formula Check").json()["employee_id"]
+
+        rows = [
+            # Mon 2026-11-02: 1s late + 1s early -> ceil 1m + 1m => 478/480
+            ("2026-11-02", datetime(2026, 11, 2, 8, 0, 1, tzinfo=tz), datetime(2026, 11, 2, 16, 59, 59, tzinfo=tz)),
+            # Tue 2026-11-03: early arrival + overtime -> capped at base 480/480
+            ("2026-11-03", datetime(2026, 11, 3, 7, 30, 0, tzinfo=tz), datetime(2026, 11, 3, 18, 30, 0, tzinfo=tz)),
+            # Wed 2026-11-04: early leave 1m40s -> ceil 2m => 478/480
+            ("2026-11-04", datetime(2026, 11, 4, 8, 0, 0, tzinfo=tz), datetime(2026, 11, 4, 16, 58, 20, tzinfo=tz)),
+            # Thu 2026-11-05: arrived after shift end -> clamped at 0, does not subtract other days
+            ("2026-11-05", datetime(2026, 11, 5, 17, 10, 0, tzinfo=tz), datetime(2026, 11, 5, 17, 30, 0, tzinfo=tz)),
+            # Fri 2026-11-06: incomplete day -> 0 work units, 6m late, not counted as unrecorded
+            ("2026-11-06", datetime(2026, 11, 6, 8, 5, 10, tzinfo=tz), None),
+            # Sat 2026-11-07: 10m1s late (11m) + 9m40s early (10m) => 240 - 21 = 219/480
+            ("2026-11-07", datetime(2026, 11, 7, 8, 10, 1, tzinfo=tz), datetime(2026, 11, 7, 11, 50, 20, tzinfo=tz)),
+            # Sun 2026-11-08: excluded completely
+            ("2026-11-08", datetime(2026, 11, 8, 9, 0, 0, tzinfo=tz), datetime(2026, 11, 8, 11, 0, 0, tzinfo=tz)),
+            # Sat 2026-11-14: arrived past Saturday shift end -> clamped at 0 without reducing prior days
+            ("2026-11-14", datetime(2026, 11, 14, 12, 30, 1, tzinfo=tz), datetime(2026, 11, 14, 13, 0, 0, tzinfo=tz)),
+        ]
+        with core.store.connection(write=True) as db:
+            for att_date, arr, dep in rows:
+                db.execute(
+                    "INSERT INTO attendance(attendance_date,employee_id,arrived_at,departed_at,last_distance) VALUES(?,?,?,?,?)",
+                    (att_date, emp_id, arr.isoformat(), dep.isoformat() if dep else None, 0.1),
+                )
+
+        self.now = datetime(2026, 11, 15, 12, 0, 0, tzinfo=tz)
+        token = self.client.post("/api/identify", files={"image": ("f.jpg", b"fake", "image/jpeg")}).json()["session_token"]
+        res = self.client.get("/api/me/attendance/summary?month=2026-11", headers={"X-Employee-Session": token})
+        self.assertEqual(res.status_code, 200, res.text)
+        data = res.json()
+        # (478 + 480 + 478 + 0 + 0 + 219 + 0) / 480 = 1655 / 480 = 3.4479
+        self.assertEqual(data["work_units"], 3.4479)
+        self.assertEqual(data["full_workdays"], 4)
+        self.assertEqual(data["half_workdays"], 2)
+        self.assertEqual(data["incomplete_days"], 1)
+        self.assertEqual(data["sunday_recorded_days"], 1)
+        self.assertEqual(data["late_days"], 5)
+        self.assertEqual(data["late_minutes"], 839)
+        self.assertEqual(data["late_seconds"], 50340)
+        self.assertEqual(data["early_leave_days"], 3)
+        self.assertEqual(data["early_leave_minutes"], 13)
+        self.assertEqual(data["unrecorded_workdays"], 5)
+
     def test_development_admin_key_without_kiosk_defaults_to_kiosk_while_production_requires_auth(self):
         self.client.__exit__(None, None, None)
         admin = "a" * 32
@@ -866,6 +1274,29 @@ class GalleryAndVisionTests(unittest.TestCase):
             Settings(environment="production", admin_key="123456")
         with self.assertRaises(ValueError):
             Settings(environment="development", admin_key="123456", kiosk_key="k" * 5)
+
+    def test_workday_hours_settings_validation(self):
+        defaults = Settings()
+        self.assertEqual(
+            (defaults.workday_start, defaults.workday_end, defaults.saturday_start, defaults.saturday_end),
+            ("08:00", "17:00", "08:00", "12:00"),
+        )
+        custom = Settings(workday_start="08:30", workday_end="17:30", saturday_start="08:30", saturday_end="12:30")
+        self.assertEqual(
+            (custom.workday_start, custom.workday_end, custom.saturday_start, custom.saturday_end),
+            ("08:30", "17:30", "08:30", "12:30"),
+        )
+        for bad_start, bad_end in (
+            ("8:00", "17:00"),
+            ("25:00", "17:00"),
+            ("08:60", "17:00"),
+            ("08:00", "08:00"),
+            ("17:00", "08:00"),
+        ):
+            with self.assertRaises(ValueError):
+                Settings(workday_start=bad_start, workday_end=bad_end)
+            with self.assertRaises(ValueError):
+                Settings(saturday_start=bad_start, saturday_end=bad_end)
 
 
 if __name__ == "__main__":

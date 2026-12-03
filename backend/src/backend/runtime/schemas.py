@@ -90,6 +90,35 @@ class PersonalSessionProfile(PublicModel):
     expires_at: datetime
 
 
+class PersonalMonthlySummary(PublicModel):
+    month: str
+    start: date
+    end: date
+    workday_start: str
+    workday_end: str
+    saturday_start: str
+    saturday_end: str
+    recorded_days: int
+    completed_days: int
+    incomplete_days: int
+    sunday_recorded_days: int
+    work_units: float
+    full_workdays: int
+    half_workdays: int
+    late_days: int
+    late_minutes: int
+    late_seconds: int
+    early_leave_days: int
+    early_leave_minutes: int
+    unrecorded_workdays: int
+    evaluated_workdays: int
+    evaluation_start: date | None
+    evaluation_end: date | None
+    employee_created_date: date | None
+    today_pending_cutoff: bool
+    truncated: bool
+
+
 class PersonalPunchRequest(PublicModel):
     request_id: UUID
     action: Literal["in", "out"]

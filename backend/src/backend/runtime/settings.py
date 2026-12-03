@@ -1,10 +1,18 @@
 from dataclasses import dataclass, field
+from datetime import time
 import math
 import os
 from pathlib import Path
+import re
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def _parse_hhmm(value: str, field_name: str) -> time:
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value):
+        raise ValueError(f"{field_name} must use HH:MM format")
+    return time.fromisoformat(value)
 
 
 @dataclass(frozen=True)
@@ -32,6 +40,10 @@ class Settings:
     min_punch_interval_seconds: int = 30
     pending_timeout_seconds: int = 120
     personal_session_ttl_seconds: int = 300
+    workday_start: str = "08:00"
+    workday_end: str = "17:00"
+    saturday_start: str = "08:00"
+    saturday_end: str = "12:00"
     admin_key: str = ""
     kiosk_key: str = ""
     supabase_url: str = ""
@@ -74,6 +86,14 @@ class Settings:
             raise ValueError("Invalid attendance time limits")
         if not 30 <= self.personal_session_ttl_seconds <= 900:
             raise ValueError("FACE_PERSONAL_SESSION_TTL_SECONDS must be between 30 and 900")
+        start_time = _parse_hhmm(self.workday_start, "FACE_WORKDAY_START")
+        end_time = _parse_hhmm(self.workday_end, "FACE_WORKDAY_END")
+        if start_time >= end_time:
+            raise ValueError("FACE_WORKDAY_START must be earlier than FACE_WORKDAY_END")
+        sat_start_time = _parse_hhmm(self.saturday_start, "FACE_SATURDAY_START")
+        sat_end_time = _parse_hhmm(self.saturday_end, "FACE_SATURDAY_END")
+        if sat_start_time >= sat_end_time:
+            raise ValueError("FACE_SATURDAY_START must be earlier than FACE_SATURDAY_END")
         ZoneInfo(self.timezone)
         if self.production_api_key_min_length < 10:
             raise ValueError("FACE_PRODUCTION_API_KEY_MIN_LENGTH must be at least 10")
@@ -135,6 +155,10 @@ class Settings:
             personal_session_ttl_seconds=value(
                 "FACE_PERSONAL_SESSION_TTL_SECONDS", d.personal_session_ttl_seconds, int
             ),
+            workday_start=value("FACE_WORKDAY_START", d.workday_start),
+            workday_end=value("FACE_WORKDAY_END", d.workday_end),
+            saturday_start=value("FACE_SATURDAY_START", d.saturday_start),
+            saturday_end=value("FACE_SATURDAY_END", d.saturday_end),
             admin_key=value("FACE_ADMIN_API_KEY", ""),
             kiosk_key=value("FACE_KIOSK_API_KEY", ""),
             supabase_url=value("SUPABASE_URL", ""),

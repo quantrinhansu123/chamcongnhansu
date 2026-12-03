@@ -5,6 +5,8 @@ import {
 import {
   ApiError, getPersonalAttendanceRecords, getPersonalRequestStatus, submitPersonalPunch,
 } from '../services/api'
+import { describeAttendanceRecordNote, formatElapsedHoursVi } from '../utils/monthlySummary'
+import { PersonalMonthlySummary } from './PersonalMonthlySummary'
 import type { AttendanceRecord, EmployeeAttendance, PersonalSession, PunchAction, RecognitionResponse } from '../types/face'
 
 const ZONE = 'Asia/Ho_Chi_Minh'
@@ -28,13 +30,6 @@ function rangeError(start: string, end: string) {
   return ''
 }
 
-function StatusTag({ record, current }: { record: AttendanceRecord; current: string }) {
-  if (record.status === 'completed') return <Tag type="green" size="md">Đã ra ca</Tag>
-  return record.attendance_date === current
-    ? <Tag type="cyan" size="md">Đang làm việc</Tag>
-    : <Tag type="warm-gray" size="md">Chưa có giờ ra</Tag>
-}
-
 interface PersonalAttendanceWorkspaceProps {
   session: PersonalSession
   onSessionUpdated: (employee: EmployeeAttendance) => void
@@ -52,6 +47,7 @@ export function PersonalAttendanceWorkspace({
   const [receipt, setReceipt] = useState<RecognitionResponse | null>(null)
   const pendingIntentRef = useRef<{ id: string; action: PunchAction } | null>(null)
   const punchControllerRef = useRef<AbortController | null>(null)
+  const headingRef = useRef<HTMLHeadingElement>(null)
   const checkedIn = employee.is_arrive
   const checkedOut = !!employee.departed_at
   const punching = punchingAction !== null
@@ -84,6 +80,9 @@ export function PersonalAttendanceWorkspace({
 
   useEffect(() => () => { punchControllerRef.current?.abort() }, [])
 
+  // Move keyboard/screen-reader focus to the personal detail once identification succeeds.
+  useEffect(() => { headingRef.current?.focus({ preventScroll: false }) }, [])
+
   useEffect(() => {
     if (invalid) return
     const controller = new AbortController()
@@ -93,7 +92,7 @@ export function PersonalAttendanceWorkspace({
       try {
         const result = await getPersonalAttendanceRecords(token, start, end, controller.signal)
         if (controller.signal.aborted) return
-        setRecords(result.records)
+        setRecords(result.records.filter(row => row.employee_id === employee.employee_id))
         setTruncated(result.truncated)
       } catch (err) {
         if (controller.signal.aborted) return
@@ -111,7 +110,7 @@ export function PersonalAttendanceWorkspace({
     // oxlint-disable-next-line react/set-state-in-effect
     void load()
     return () => controller.abort()
-  }, [token, start, end, invalid, reload, onEndSession])
+  }, [token, employee.employee_id, start, end, invalid, reload, onEndSession])
 
   const handlePunch = useCallback(async (action: PunchAction) => {
     if (punching) return
@@ -175,49 +174,36 @@ export function PersonalAttendanceWorkspace({
 
   return (
     <div className="personal-workspace">
-      <div className="personal-header">
-        <div className="personal-identity">
-          <div className="personal-name-row">
-            <h3 id="personal-name">{employee.name}</h3>
-            {checkedOut ? <Tag type="green" size="md">Đã ra ca</Tag>
-              : checkedIn ? <Tag type="cyan" size="md">Đang làm việc</Tag>
-                : <Tag type="gray" size="md">Chưa vào ca</Tag>}
-          </div>
-          <p className="personal-meta">
-            <span>Mã nhân viên: <strong>{employee.employee_id}</strong></span>
-            <span>Phiên cá nhân còn <strong>{formatCountdown(remainingSeconds)}</strong> (hết hạn lúc {formatTime(expiresAt)})</span>
-          </p>
-        </div>
-        <Button kind="tertiary" type="button" onClick={() => onEndSession()}>
-          Kết thúc phiên
-        </Button>
-      </div>
-
-      <section className="personal-punch-card" aria-labelledby="personal-today-title">
-        <div className="personal-punch-summary">
-          <div>
-            <h4 id="personal-today-title">Chấm công hôm nay ({formatDay(current)})</h4>
-            <p className="personal-punch-copy">
-              {checkedOut
-                ? 'Bạn đã hoàn thành chấm công vào và ra hôm nay.'
-                : checkedIn
-                  ? 'Bạn đã chấm công vào. Nhấn Chấm công ra khi kết thúc ca làm việc.'
-                  : 'Bạn chưa chấm công vào hôm nay. Nhấn Chấm công vào để ghi nhận.'}
+      <section className="personal-hero-card" aria-labelledby="personal-name">
+        <div className="personal-greeting-row">
+          <div className="personal-identity">
+            <div className="personal-name-row">
+              <h2 id="personal-name" ref={headingRef} tabIndex={-1}>Xin chào, {employee.name}</h2>
+              {checkedOut ? <Tag type="green" size="md">Đã ra ca</Tag>
+                : checkedIn ? <Tag type="cyan" size="md">Đang làm việc</Tag>
+                  : <Tag type="gray" size="md">Chưa vào ca</Tag>}
+            </div>
+            <p className="personal-meta">
+              <span>Mã nhân viên: <strong>{employee.employee_id}</strong></span>
+              <span>Phiên còn <strong>{formatCountdown(remainingSeconds)}</strong> (hết hạn lúc {formatTime(expiresAt)})</span>
             </p>
           </div>
-          <dl className="personal-times">
-            <div>
-              <dt>Giờ vào</dt>
-              <dd>{employee.arrived_at ? <time dateTime={employee.arrived_at}>{formatTime(employee.arrived_at)}</time> : '—'}</dd>
-            </div>
-            <div>
-              <dt>Giờ ra</dt>
-              <dd>{employee.departed_at ? <time dateTime={employee.departed_at}>{formatTime(employee.departed_at)}</time> : '—'}</dd>
-            </div>
-          </dl>
+          <div className="personal-today-box">
+            <span className="personal-today-date">Hôm nay ({formatDay(current)})</span>
+            <dl className="personal-times" aria-label={`Giờ chấm công hôm nay ${formatDay(current)}`}>
+              <div>
+                <dt>Giờ vào</dt>
+                <dd>{employee.arrived_at ? <time dateTime={employee.arrived_at}>{formatTime(employee.arrived_at)}</time> : '—'}</dd>
+              </div>
+              <div>
+                <dt>Giờ ra</dt>
+                <dd>{employee.departed_at ? <time dateTime={employee.departed_at}>{formatTime(employee.departed_at)}</time> : '—'}</dd>
+              </div>
+            </dl>
+          </div>
         </div>
 
-        <div className="personal-punch-actions" aria-describedby="personal-punch-hint">
+        <div className="personal-action-bar" aria-describedby="personal-punch-hint">
           <Button
             className="attendance-button"
             kind={!checkedIn ? 'primary' : 'secondary'}
@@ -235,6 +221,15 @@ export function PersonalAttendanceWorkspace({
             onClick={() => void handlePunch('out')}
           >
             {punchingAction === 'out' ? 'Đang ghi giờ ra…' : 'Chấm công ra'}
+          </Button>
+          <Button
+            className="personal-exit-button"
+            kind="tertiary"
+            size="md"
+            type="button"
+            onClick={() => onEndSession()}
+          >
+            Thoát
           </Button>
         </div>
         <p id="personal-punch-hint" className="personal-punch-hint" role="status">{punchHint}</p>
@@ -265,10 +260,17 @@ export function PersonalAttendanceWorkspace({
         ) : null}
       </section>
 
+      <PersonalMonthlySummary
+        token={token}
+        employeeId={employee.employee_id}
+        refreshKey={reload}
+        onSessionExpired={onEndSession}
+      />
+
       <section className="personal-history" aria-labelledby="personal-history-title">
         <div className="personal-history-header">
           <div>
-            <h4 id="personal-history-title">Lịch sử chấm công của bạn</h4>
+            <h4 id="personal-history-title">Lịch sử chấm công</h4>
             <p>Chỉ hiển thị dữ liệu chấm công của {employee.name} ({employee.employee_id}).</p>
           </div>
         </div>
@@ -310,7 +312,8 @@ export function PersonalAttendanceWorkspace({
                   <TableHeader>Ngày</TableHeader>
                   <TableHeader>Giờ vào</TableHeader>
                   <TableHeader>Giờ ra</TableHeader>
-                  <TableHeader>Trạng thái</TableHeader>
+                  <TableHeader>Tổng giờ</TableHeader>
+                  <TableHeader>Ghi chú</TableHeader>
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -319,7 +322,14 @@ export function PersonalAttendanceWorkspace({
                     <TableCell data-label="Ngày"><time dateTime={row.attendance_date}>{formatDay(row.attendance_date)}</time></TableCell>
                     <TableCell data-label="Giờ vào"><time dateTime={row.arrived_at}>{formatTime(row.arrived_at)}</time></TableCell>
                     <TableCell data-label="Giờ ra">{row.departed_at ? <time dateTime={row.departed_at}>{formatTime(row.departed_at)}</time> : '—'}</TableCell>
-                    <TableCell data-label="Trạng thái"><StatusTag record={row} current={current} /></TableCell>
+                    <TableCell data-label="Tổng giờ"><span className="history-duration">{formatElapsedHoursVi(row.arrived_at, row.departed_at)}</span></TableCell>
+                    <TableCell data-label="Ghi chú">
+                      <div className="history-note-tags">
+                        {describeAttendanceRecordNote(row, current).map(tag => (
+                          <Tag key={tag.label} type={tag.type} size="md">{tag.label}</Tag>
+                        ))}
+                      </div>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>

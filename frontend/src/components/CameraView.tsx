@@ -15,6 +15,7 @@ interface CameraViewProps {
   error: string | null
   hasEmployees: boolean
   disabled: boolean
+  sessionActive?: boolean
   onStart: () => void
   onStop: () => void
 }
@@ -57,48 +58,63 @@ export function CameraView({
   error,
   hasEmployees,
   disabled,
+  sessionActive = false,
   onStart,
   onStop,
 }: CameraViewProps) {
-  const cameraLabel = cameraLabels[cameraState]
+  const cameraLabel = sessionActive
+    ? { title: 'Đã xác thực khuôn mặt', detail: 'Camera đã tắt. Chọn Thoát ở bảng bên phải để quét lại' }
+    : cameraLabels[cameraState]
   const requesting = cameraState === 'requesting'
   const isError = ['permission-denied', 'unavailable'].includes(cameraState)
+  const videoAspect = frameSize.width > 0 && frameSize.height > 0 ? frameSize.width / frameSize.height : 4 / 3
+  const coverByHeight = videoAspect >= 0.75
 
   return (
     <div className="camera-column">
-      <div className="camera-toolbar">
+      <div className="camera-status-header">
         <div className="camera-status">
           <span
             className={`status-indicator${cameraState === 'active' ? ' active' : ''}${isError ? ' error' : ''}`}
           />
-          <span>
+          <div>
             <strong>{cameraLabel.title}</strong>
             <span>{cameraLabel.detail}</span>
-          </span>
-        </div>
-        {cameraState === 'active' ? (
-          <Button kind="tertiary" type="button" onClick={onStop}>
-            Dừng nhận diện
-          </Button>
-        ) : (
-          <div className="camera-actions">
-            <Button
-              className="attendance-button"
-              type="button"
-              disabled={requesting || disabled}
-              onClick={onStart}
-            >
-              {requesting ? 'Đang mở camera…' : 'Nhận diện AI'}
-            </Button>
           </div>
-        )}
+        </div>
       </div>
 
-      <div
-        className={`camera-frame${recognitionState === 'spoof-detected' ? ' spoof-detected' : ''}`}
-        style={{ aspectRatio: `${frameSize.width} / ${frameSize.height}` }}
-      >
-        <video ref={videoRef} muted playsInline aria-label="Camera nhận diện AI trực tiếp" className="mirrored-preview" />
+      <div className={`camera-frame${recognitionState === 'spoof-detected' ? ' spoof-detected' : ''}`}>
+        <div
+          className={`camera-viewport ${coverByHeight ? 'fit-height' : 'fit-width'}`}
+          style={{ aspectRatio: `${frameSize.width} / ${frameSize.height}` }}
+        >
+          <video ref={videoRef} muted playsInline aria-label="Camera nhận diện AI trực tiếp" className="mirrored-preview" />
+          {cameraState === 'active' ? (
+            <div className="detection-layer" aria-hidden="true">
+              {faces.map((face, index) => {
+                const top = (face.location.top / frameSize.height) * 100
+                // Mirror the overlay with the preview; keep captured frames unchanged.
+                const left = ((frameSize.width - face.location.right) / frameSize.width) * 100
+                const width =
+                  ((face.location.right - face.location.left) / frameSize.width) * 100
+                const height =
+                  ((face.location.bottom - face.location.top) / frameSize.height) * 100
+                return (
+                  <div
+                    className={`face-box${face.employee_id ? '' : ' unknown'}`}
+                    key={`${face.location.left}-${face.location.top}-${index}`}
+                    style={{ top: `${top}%`, left: `${left}%`, width: `${width}%`, height: `${height}%` }}
+                  >
+                    <span className="face-label" style={left + width / 2 > 50 ? { left: 'auto', right: '-2px' } : undefined}>
+                      {face.employee_id ? face.name : 'Chưa nhận diện'}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+          ) : null}
+        </div>
         {cameraState !== 'active' ? (
           <div className="camera-placeholder">
             <div>
@@ -109,34 +125,11 @@ export function CameraView({
               </span>
               <strong>{cameraLabel.title}</strong>
               <p>
-                {error ?? 'Nhấn Nhận diện AI, cho phép camera và nhìn thẳng vào ống kính để vào phiên chấm công của bạn.'}
+                {sessionActive
+                  ? 'Camera đã tắt sau khi xác thực. Chọn Thoát để kết thúc phiên hoặc quét người khác.'
+                  : error ?? 'Nhấn Nhận diện AI, cho phép camera và nhìn thẳng vào ống kính để vào phiên chấm công của bạn.'}
               </p>
             </div>
-          </div>
-        ) : null}
-
-        {cameraState === 'active' ? (
-          <div className="detection-layer" aria-hidden="true">
-            {faces.map((face, index) => {
-              const top = (face.location.top / frameSize.height) * 100
-              // Mirror the overlay with the preview; keep captured frames unchanged.
-              const left = ((frameSize.width - face.location.right) / frameSize.width) * 100
-              const width =
-                ((face.location.right - face.location.left) / frameSize.width) * 100
-              const height =
-                ((face.location.bottom - face.location.top) / frameSize.height) * 100
-              return (
-                <div
-                  className={`face-box${face.employee_id ? '' : ' unknown'}`}
-                  key={`${face.location.left}-${face.location.top}-${index}`}
-                  style={{ top: `${top}%`, left: `${left}%`, width: `${width}%`, height: `${height}%` }}
-                >
-                  <span className="face-label" style={left + width / 2 > 50 ? { left: 'auto', right: '-2px' } : undefined}>
-                    {face.employee_id ? face.name : 'Chưa nhận diện'}
-                  </span>
-                </div>
-              )
-            })}
           </div>
         ) : null}
         {cameraState === 'active' && recognitionState === 'spoof-detected' ? (
@@ -152,8 +145,27 @@ export function CameraView({
         <strong>Nhận diện AI</strong>
         <span>{recognitionMessage(recognitionState, faces, hasEmployees, error)}</span>
       </div>
-      <p>Để trình duyệt nhớ quyền camera, chọn “Luôn cho phép” cho địa chỉ web này.
-        Ảnh camera chỉ dùng để xác thực khuôn mặt, không được lưu và không tự động ghi công.</p>
+      <p className="camera-guide">
+        Để trình duyệt nhớ quyền camera, chọn “Luôn cho phép” cho địa chỉ web này.
+        Ảnh camera chỉ dùng để xác thực khuôn mặt, không được lưu và không tự động ghi công.
+      </p>
+      <div className="camera-actions">
+        {cameraState === 'active' ? (
+          <Button kind="tertiary" type="button" className="camera-action-btn" onClick={onStop}>
+            Dừng nhận diện
+          </Button>
+        ) : (
+          <Button
+            className="attendance-button camera-action-btn"
+            kind="primary"
+            type="button"
+            disabled={requesting || disabled || sessionActive}
+            onClick={onStart}
+          >
+            {requesting ? 'Đang mở camera…' : sessionActive ? 'Đã xác thực' : 'Nhận diện AI'}
+          </Button>
+        )}
+      </div>
     </div>
   )
 }

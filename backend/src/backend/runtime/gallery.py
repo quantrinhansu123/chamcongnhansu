@@ -31,9 +31,14 @@ class Gallery:
             matrix, identities, employees = [], [], []
             for employee in records:
                 templates = templates_for(employee, self.vision.model_id)
-                # Preserve only public metadata in the snapshot's employee list.
+                # Preserve only internal scheduling/public metadata in the snapshot's employee list (never biometric vectors).
                 employees.append(
-                    {"employee_id": employee["employee_id"], "name": employee["name"], "compatible": bool(templates)}
+                    {
+                        "employee_id": employee["employee_id"],
+                        "name": employee["name"],
+                        "compatible": bool(templates),
+                        "created_at": employee.get("created_at"),
+                    }
                 )
                 for template in templates:
                     vector = np.asarray(template, dtype=np.float32)

@@ -1,6 +1,8 @@
+import calendar
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import re
 import secrets
@@ -327,6 +329,166 @@ class AttendanceApplication:
 
     def personal_attendance_records(self, session: PersonalSession, start: str, end: str, limit: int):
         return self.attendance_records(start, end, limit, employee_id=session.employee_id)
+
+    def personal_monthly_summary(self, session: PersonalSession, month: str | None = None):
+        tz = ZoneInfo(self.settings.timezone)
+
+        def in_zone(value: datetime) -> datetime:
+            return value.replace(tzinfo=tz) if value.tzinfo is None else value.astimezone(tz)
+
+        now = in_zone(self.clock())
+        today = now.date()
+        now_time = now.time()
+        selected = month or f"{today.year:04d}-{today.month:02d}"
+        if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", selected):
+            raise AppError("invalid_month", "Tháng tổng hợp không hợp lệ (định dạng YYYY-MM).", 422)
+        year, month_num = map(int, selected.split("-"))
+        start_date = date(year, month_num, 1)
+        month_end = date(year, month_num, calendar.monthrange(year, month_num)[1])
+        if start_date > today:
+            raise AppError("future_month", "Không thể xem tổng hợp cho tháng trong tương lai.", 422)
+        end_date = min(month_end, today)
+
+        rows = self.store.list_attendance_range(
+            start_date.isoformat(), end_date.isoformat(), 501, employee_id=session.employee_id
+        )
+        rows = [row for row in rows if row["employee_id"] == session.employee_id]
+        truncated = len(rows) > 500
+        rows = rows[:500]
+        by_day: dict[date, dict] = {}
+        for row in rows:
+            by_day.setdefault(date.fromisoformat(str(row["attendance_date"])), row)
+
+        weekday_start = time.fromisoformat(self.settings.workday_start)
+        weekday_end = time.fromisoformat(self.settings.workday_end)
+        sat_start = time.fromisoformat(self.settings.saturday_start)
+        sat_end = time.fromisoformat(self.settings.saturday_end)
+
+        def shift_bounds(day: date) -> tuple[time, time] | None:
+            weekday = day.weekday()
+            if weekday == 6:
+                return None
+            if weekday == 5:
+                return (sat_start, sat_end)
+            return (weekday_start, weekday_end)
+
+        def ceil_minutes(delta_seconds: int) -> int:
+            return (delta_seconds + 59) // 60 if delta_seconds > 0 else 0
+
+        completed_days = sum(1 for row in by_day.values() if row.get("departed_at"))
+        incomplete_days = len(by_day) - completed_days
+        sunday_recorded_days = 0
+        full_workdays = 0
+        half_workdays = 0
+        late_days = 0
+        late_minutes = 0
+        early_leave_days = 0
+        early_leave_minutes = 0
+        total_work_480 = 0
+        for day, row in by_day.items():
+            shift = shift_bounds(day)
+            if shift is None:
+                sunday_recorded_days += 1
+                continue
+            arrived_dt = in_zone(datetime.fromisoformat(str(row["arrived_at"]))).replace(microsecond=0)
+            shift_start_dt = datetime.combine(day, shift[0], tzinfo=tz)
+            shift_end_dt = datetime.combine(day, shift[1], tzinfo=tz)
+            day_late_min = ceil_minutes(int((arrived_dt - shift_start_dt).total_seconds()))
+            if day_late_min > 0:
+                late_days += 1
+                late_minutes += day_late_min
+            if row.get("departed_at"):
+                is_saturday = day.weekday() == 5
+                if is_saturday:
+                    half_workdays += 1
+                else:
+                    full_workdays += 1
+                departed_dt = in_zone(datetime.fromisoformat(str(row["departed_at"]))).replace(microsecond=0)
+                day_early_min = ceil_minutes(int((shift_end_dt - departed_dt).total_seconds()))
+                if day_early_min > 0:
+                    early_leave_days += 1
+                    early_leave_minutes += day_early_min
+                base_480 = 240 if is_saturday else 480
+                total_work_480 += max(0, base_480 - day_late_min - day_early_min)
+        late_seconds = late_minutes * 60
+        work_units = float((Decimal(total_work_480) / Decimal(480)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+
+        employee = self._snapshot_employee(session.employee_id)
+        if employee is None:
+            raise AppError(
+                "personal_session_expired", "Phiên nhận diện đã hết hạn. Vui lòng quét khuôn mặt lại.", 401
+            )
+        created_dt: datetime | None = None
+        raw_created = employee.get("created_at")
+        if isinstance(raw_created, str) and raw_created.strip():
+            try:
+                parsed = in_zone(datetime.fromisoformat(raw_created.strip()))
+                if parsed.date() <= today:
+                    created_dt = parsed
+            except ValueError:
+                created_dt = None
+        earliest_record = min(by_day) if by_day else None
+        if created_dt is not None and (earliest_record is None or created_dt.date() <= earliest_record):
+            employee_created_date: date | None = created_dt.date()
+            created_first_day = employee_created_date
+            if created_first_day not in by_day:
+                created_shift = shift_bounds(created_first_day)
+                if created_shift is not None and created_dt.time() > created_shift[1]:
+                    created_first_day = created_first_day + timedelta(days=1)
+            candidate_start = max(start_date, created_first_day)
+        else:
+            employee_created_date = None
+            candidate_start = start_date
+
+        today_pending_cutoff = False
+        if end_date < today:
+            candidate_end = end_date
+        else:
+            today_shift = shift_bounds(today)
+            if today_shift is None:
+                candidate_end = today - timedelta(days=1)
+            elif now_time > today_shift[1]:
+                candidate_end = today
+            else:
+                candidate_end = today - timedelta(days=1)
+                if today not in by_day:
+                    today_pending_cutoff = True
+
+        eval_days: list[date] = []
+        cursor = candidate_start
+        while cursor <= candidate_end:
+            if cursor.weekday() != 6:
+                eval_days.append(cursor)
+            cursor += timedelta(days=1)
+
+        return dict(
+            month=selected,
+            start=start_date,
+            end=end_date,
+            workday_start=self.settings.workday_start,
+            workday_end=self.settings.workday_end,
+            saturday_start=self.settings.saturday_start,
+            saturday_end=self.settings.saturday_end,
+            recorded_days=len(by_day),
+            completed_days=completed_days,
+            incomplete_days=incomplete_days,
+            sunday_recorded_days=sunday_recorded_days,
+            work_units=work_units,
+            full_workdays=full_workdays,
+            half_workdays=half_workdays,
+            late_days=late_days,
+            late_minutes=late_minutes,
+            late_seconds=late_seconds,
+            early_leave_days=early_leave_days,
+            early_leave_minutes=early_leave_minutes,
+            unrecorded_workdays=sum(1 for day in eval_days if day not in by_day),
+            evaluated_workdays=len(eval_days),
+            evaluation_start=eval_days[0] if eval_days else None,
+            evaluation_end=eval_days[-1] if eval_days else None,
+            employee_created_date=employee_created_date,
+            today_pending_cutoff=today_pending_cutoff,
+            truncated=truncated,
+        )
 
     def personal_request_status(self, session: PersonalSession, request_id: str):
         with self._receipt_lock:

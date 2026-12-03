@@ -27,6 +27,7 @@ from .schemas import (
     IdentifyStatus,
     LogoutResponse,
     PersonalPunchRequest,
+    PersonalMonthlySummary,
     PersonalSessionProfile,
     RecognitionResponse,
     PendingRequest,
@@ -303,6 +304,14 @@ def create_app(settings: Settings | None = None, *, vision=None, store=None, pho
     ):
         start, end = date_range(current.clock().date(), start, end)
         return current.personal_attendance_records(active, start.isoformat(), end.isoformat(), 500)
+
+    @application.get("/api/me/attendance/summary", response_model=PersonalMonthlySummary)
+    def personal_attendance_summary(
+        current: Annotated[AttendanceApplication, Depends(core)],
+        active: Annotated[PersonalSession, Depends(personal_session)],
+        month: str | None = None,
+    ):
+        return current.personal_monthly_summary(active, month)
 
     @application.post("/api/me/punch", response_model=RecognitionResponse)
     def personal_punch(

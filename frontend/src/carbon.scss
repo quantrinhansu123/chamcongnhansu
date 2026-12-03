@@ -94,8 +94,18 @@ fonts.$font-families: map.set(fonts.$font-families, 'sans', ('Inter', 'Segoe UI'
 
 .records-note { @include type.type-style('body-01'); }
 .records-table td::before { @include type.type-style('label-01'); }
-.personal-name-row h3 { @include type.type-style('heading-03'); font-weight: 600; }
+.attendance-page-head h1 { @include type.type-style('heading-04'); font-weight: 600; }
+.header-timezone { @include type.type-style('label-01'); font-weight: 600; }
+.identify-detail-empty h2 { @include type.type-style('heading-03'); font-weight: 600; }
+.camera-guide { @include type.type-style('label-01'); }
+.personal-name-row h2, .personal-name-row h3 { @include type.type-style('heading-04'); font-weight: 600; }
+.personal-today-date { @include type.type-style('label-01'); font-weight: 600; }
 .personal-punch-summary h4, .personal-history-header h4 { @include type.type-style('heading-02'); font-weight: 600; }
 .personal-meta, .personal-punch-copy, .personal-history-header p { @include type.type-style('body-01'); }
 .personal-times dt, .personal-punch-hint { @include type.type-style('label-01'); }
 .personal-times dd { @include type.type-style('heading-03'); font-weight: 600; }
+.history-duration { @include type.type-style('body-compact-01'); }
+.personal-summary-heading h4 { @include type.type-style('heading-02'); font-weight: 600; }
+.personal-metric-label { @include type.type-style('label-01'); font-weight: 600; }
+.personal-metric-value { @include type.type-style('heading-04'); font-weight: 600; }
+.personal-metric-unit { @include type.type-style('label-01'); }

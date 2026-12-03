@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
-  Breadcrumb, BreadcrumbItem, Button, Column, Content, Grid, Header,
-  HeaderMenuButton, InlineNotification, Modal, PasswordInput, SideNav, SideNavItems, SideNavLink, SkipToContent,
+  Breadcrumb, BreadcrumbItem, Button, Column, Content, Grid, Header, HeaderGlobalBar,
+  HeaderMenuButton, HeaderMenuItem, HeaderNavigation, InlineNotification, Modal, PasswordInput,
+  SideNav, SideNavItems, SideNavLink, SkipToContent,
 } from '@carbon/react'
+import { ArrowLeft, Locked, Logout } from '@carbon/icons-react'
 import { AttendanceTab } from './components/AttendanceTab'
 import { AttendanceRecordsList } from './components/AttendanceRecordsList'
 import { PersonnelList } from './components/PersonnelList'
@@ -12,6 +14,8 @@ import type { EmployeeAttendance, Session } from './types/face'
 import './App.css'
 
 type ActiveTab = 'enrollment' | 'attendance' | 'records' | 'personnel'
+
+const ADMIN_TABS: ActiveTab[] = ['attendance', 'records', 'enrollment', 'personnel']
 
 const TITLES: Record<ActiveTab, string> = {
   attendance: 'Chấm công',
@@ -29,7 +33,7 @@ const INTROS: Record<ActiveTab, string> = {
 function App() {
   return (
     <SessionGate>
-      {(session, controls) => <Workspace key={session.role} session={session} controls={controls} />}
+      {(session, controls) => <Workspace session={session} controls={controls} />}
     </SessionGate>
   )
 }
@@ -42,7 +46,19 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
   const [adminKey, setAdminKey] = useState('')
   const [adminError, setAdminError] = useState('')
   const [adminBusy, setAdminBusy] = useState(false)
-  const title = TITLES[activeTab]
+  const adminTriggerRef = useRef<HTMLElement | null>(null)
+  const isAdmin = session.role === 'admin'
+  const effectiveTab: ActiveTab = isAdmin ? activeTab : 'attendance'
+  const title = TITLES[effectiveTab]
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [menuOpen])
 
   const navigate = (tab: ActiveTab) => {
     setActiveTab(tab)
@@ -72,6 +88,9 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
       await controls.authenticateAdmin(adminKey)
       setAdminModalOpen(false)
       setAdminKey('')
+      setMenuOpen(false)
+      setEditing(null)
+      setActiveTab('records')
     } catch (err) {
       setAdminError(err instanceof Error ? err.message : 'Không thể xác thực quyền quản trị.')
     } finally {
@@ -79,84 +98,162 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
     }
   }
 
+  const handleLogout = async () => {
+    setMenuOpen(false)
+    setEditing(null)
+    setActiveTab('attendance')
+    await controls.logout()
+  }
+
   return (
     <div className="app-shell">
       <Header aria-label="Việt Nhật IPT" className="app-header">
         <SkipToContent href="#main-content">Đến nội dung chính</SkipToContent>
-        <HeaderMenuButton
-          aria-label={menuOpen ? 'Đóng menu' : 'Mở menu'}
-          isActive={menuOpen}
-          onClick={() => setMenuOpen(!menuOpen)}
-        />
-        <img className="header-logo" src="/brand-viet-nhat.jpg" alt="Việt Nhật IPT" />
-        <SideNav
-          aria-label="Điều hướng chính"
-          expanded={menuOpen}
-          onToggle={() => setMenuOpen(false)}
-          onOverlayClick={() => setMenuOpen(false)}
-          onSideNavBlur={() => setMenuOpen(false)}
-          className="app-sidebar"
-        >
-          <div className="sidebar-heading">
-            <img className="brand-logo" src="/brand-viet-nhat.jpg" alt="Logo chấm công" />
-            <span>KHÔNG GIAN LÀM VIỆC</span>
-          </div>
-          <SideNavItems>
-            <SideNavLink as="button" type="button" tabIndex={0} aria-current={activeTab === 'attendance' ? 'page' : undefined} isActive={activeTab === 'attendance'} onClick={() => navigate('attendance')}>
-              Chấm công
-            </SideNavLink>
-            {session.role === 'admin' ? <SideNavLink as="button" type="button" tabIndex={0} aria-current={activeTab === 'records' ? 'page' : undefined} isActive={activeTab === 'records'} onClick={() => navigate('records')}>
-              Danh sách chấm công
-            </SideNavLink> : null}
-            {session.role === 'admin' ? <SideNavLink as="button" type="button" tabIndex={0} aria-current={activeTab === 'enrollment' ? 'page' : undefined} isActive={activeTab === 'enrollment'} onClick={() => navigate('enrollment')}>
-              Đăng ký nhân viên
-            </SideNavLink> : null}
-            {session.role === 'admin' ? <SideNavLink as="button" type="button" tabIndex={0} aria-current={activeTab === 'personnel' ? 'page' : undefined} isActive={activeTab === 'personnel'} onClick={() => navigate('personnel')}>
-              Danh sách nhân sự
-            </SideNavLink> : null}
-          </SideNavItems>
-          <div className="sidebar-note">
-            <strong>{session.role === 'admin' ? 'Chế độ quản trị' : 'Trạm chấm công (Kiosk)'}</strong>
-            <p>{session.role === 'admin' ? 'Đang mở đầy đủ chức năng quản trị.' : 'Quét khuôn mặt để vào đúng hồ sơ của bạn.'}</p>
-            <span>Múi giờ Việt Nam · UTC+7</span>
-            {session.authentication_required ? (
-              <div className="sidebar-auth-actions">
-                {session.role === 'kiosk' ? (
-                  <Button kind="tertiary" size="sm" type="button" onClick={openAdminModal}>
-                    Đăng nhập quản trị
-                  </Button>
-                ) : (
-                  <Button kind="ghost" size="sm" type="button" onClick={() => void controls.logout()}>
-                    Đăng xuất quản trị
-                  </Button>
-                )}
-                {session.role === 'kiosk' && controls.hasStoredKey ? (
-                  <Button kind="ghost" size="sm" type="button" onClick={() => void controls.logout()}>
-                    Khóa phiên truy cập
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        </SideNav>
+        {isAdmin ? (
+          <HeaderMenuButton
+            aria-label={menuOpen ? 'Đóng menu' : 'Mở menu'}
+            isActive={menuOpen}
+            onClick={() => setMenuOpen(open => !open)}
+          />
+        ) : null}
+        <div className="header-brand">
+          <img className="header-logo" src="/brand-viet-nhat.jpg" alt="Việt Nhật IPT" />
+        </div>
+        {isAdmin ? (
+          <HeaderNavigation aria-label="Điều hướng chính">
+            {ADMIN_TABS.map(tab => (
+              <HeaderMenuItem
+                key={tab}
+                href={`#${tab}`}
+                isActive={effectiveTab === tab}
+                isCurrentPage={effectiveTab === tab}
+                aria-current={effectiveTab === tab ? 'page' : undefined}
+                onClick={event => {
+                  event.preventDefault()
+                  navigate(tab)
+                }}
+              >
+                {TITLES[tab]}
+              </HeaderMenuItem>
+            ))}
+          </HeaderNavigation>
+        ) : null}
+        <HeaderGlobalBar className="header-global-bar">
+          <span className="header-timezone">Giờ Việt Nam · UTC+7</span>
+          {session.authentication_required ? (
+            !isAdmin ? (
+              <Button
+                ref={element => { adminTriggerRef.current = element }}
+                kind="ghost"
+                size="sm"
+                type="button"
+                className="header-admin-button"
+                renderIcon={Locked}
+                onClick={openAdminModal}
+              >
+                Đăng nhập quản trị
+              </Button>
+            ) : (
+              <Button
+                kind="ghost"
+                size="sm"
+                type="button"
+                className="header-logout-button"
+                renderIcon={Logout}
+                aria-label="Đăng xuất quản trị"
+                onClick={() => void handleLogout()}
+              >
+                <span>
+                  Đăng xuất<span className="header-logout-suffix"> quản trị</span>
+                </span>
+              </Button>
+            )
+          ) : null}
+        </HeaderGlobalBar>
+        {isAdmin ? (
+          <SideNav
+            aria-label="Điều hướng chính"
+            isPersistent={false}
+            expanded={menuOpen}
+            onToggle={() => setMenuOpen(false)}
+            onOverlayClick={() => setMenuOpen(false)}
+            onSideNavBlur={() => setMenuOpen(false)}
+            className="app-sidebar"
+          >
+            <SideNavItems>
+              {ADMIN_TABS.map(tab => (
+                <SideNavLink
+                  key={tab}
+                  as="button"
+                  type="button"
+                  tabIndex={0}
+                  aria-current={effectiveTab === tab ? 'page' : undefined}
+                  isActive={effectiveTab === tab}
+                  onClick={() => navigate(tab)}
+                >
+                  {TITLES[tab]}
+                </SideNavLink>
+              ))}
+            </SideNavItems>
+            <div className="sidebar-note">
+              <strong>Chế độ quản trị</strong>
+              <p>Đang mở đầy đủ chức năng quản trị.</p>
+              <span>Múi giờ Việt Nam · UTC+7</span>
+            </div>
+          </SideNav>
+        ) : null}
       </Header>
 
       <Content id="main-content" className="main-content" tabIndex={-1}>
         <Grid fullWidth className="page-grid">
           <Column sm={4} md={8} lg={16}>
-            <Breadcrumb noTrailingSlash aria-label="Đường dẫn">
-              <BreadcrumbItem>Không gian làm việc</BreadcrumbItem>
-              <BreadcrumbItem isCurrentPage>{title}</BreadcrumbItem>
-            </Breadcrumb>
-            <section className="intro" aria-labelledby="page-title">
-              <div>
+            {effectiveTab === 'attendance' ? (
+              <div className="attendance-page-head">
                 <h1 id="page-title">{title}</h1>
-                <p className="intro-copy">{INTROS[activeTab]}</p>
+                <div className="attendance-page-meta">
+                  {isAdmin ? (
+                    <Button
+                      kind="ghost"
+                      size="sm"
+                      type="button"
+                      className="mobile-admin-shortcut"
+                      onClick={() => navigate('records')}
+                    >
+                      Khu vực quản trị
+                    </Button>
+                  ) : null}
+                  <span className="page-label">Việt Nhật IPT / Nhân sự</span>
+                </div>
               </div>
-              <span className="page-label">Việt Nhật IPT / Nhân sự</span>
-            </section>
+            ) : (
+              <>
+                <div className="admin-back-bar">
+                  <Button
+                    kind="ghost"
+                    size="sm"
+                    type="button"
+                    className="admin-back-button"
+                    renderIcon={ArrowLeft}
+                    onClick={() => navigate('attendance')}
+                  >
+                    Trở lại chấm công
+                  </Button>
+                  <Breadcrumb noTrailingSlash aria-label="Đường dẫn">
+                    <BreadcrumbItem>Không gian làm việc</BreadcrumbItem>
+                    <BreadcrumbItem isCurrentPage>{title}</BreadcrumbItem>
+                  </Breadcrumb>
+                </div>
+                <section className="intro" aria-labelledby="page-title">
+                  <div>
+                    <h1 id="page-title">{title}</h1>
+                    <p className="intro-copy">{INTROS[effectiveTab]}</p>
+                  </div>
+                  <span className="page-label">Việt Nhật IPT / Nhân sự</span>
+                </section>
+              </>
+            )}
             <div className="workspace">
-              {session.role === 'kiosk' && controls.adminPromptNotice ? (
+              {!isAdmin && controls.adminPromptNotice ? (
                 <div className="admin-notice-banner">
                   <InlineNotification
                     kind="info"
@@ -173,22 +270,27 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
                   ) : null}
                 </div>
               ) : null}
-              {session.role === 'admin' && activeTab === 'enrollment' ? (
+              {isAdmin && effectiveTab === 'enrollment' ? (
                 <EnrollmentTab employee={editing} onEnrolled={() => navigate('attendance')} />
-              ) : session.role === 'admin' && activeTab === 'records' ? (
+              ) : isAdmin && effectiveTab === 'records' ? (
                 <AttendanceRecordsList canChooseDates />
-              ) : session.role === 'admin' && activeTab === 'personnel' ? (
+              ) : isAdmin && effectiveTab === 'personnel' ? (
                 <PersonnelList
                   onReenroll={employee => { setEditing(employee); setActiveTab('enrollment') }}
                   onRequestAdminLogin={session.authentication_required ? openAdminModal : undefined}
                 />
               ) : (
-                <AttendanceTab onEnroll={session.role === 'admin' ? () => navigate('enrollment') : undefined} />
+                <AttendanceTab key={session.role} onEnroll={isAdmin ? () => navigate('enrollment') : undefined} />
               )}
             </div>
             <footer className="app-footer">
               <span>Xác minh khuôn mặt thật trước khi ghi công.</span>
               <span>Giờ chấm công được ghi từ máy chủ.</span>
+              {!isAdmin && session.authentication_required && controls.hasStoredKey ? (
+                <Button kind="ghost" size="sm" type="button" className="footer-lock-button" onClick={() => void handleLogout()}>
+                  Khóa phiên truy cập
+                </Button>
+              ) : null}
             </footer>
           </Column>
         </Grid>
@@ -197,9 +299,12 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
       <Modal
         open={adminModalOpen}
         modalHeading="Đăng nhập quản trị"
+        closeButtonLabel="Đóng"
         primaryButtonText={adminBusy ? 'Đang xác thực…' : 'Đăng nhập'}
         secondaryButtonText="Hủy"
         primaryButtonDisabled={adminBusy || !adminKey.trim()}
+        launcherButtonRef={adminTriggerRef}
+        selectorPrimaryFocus="#admin-access-key"
         onRequestClose={closeAdminModal}
         onRequestSubmit={() => void submitAdminLogin()}
         size="sm"

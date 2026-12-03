@@ -1,6 +1,6 @@
 import type {
   AttendanceRecords, EmployeeAttendance, EmployeeCreated, IdentifyResponse, IdentifyStatus,
-  PersonalSessionProfile, PunchAction, RecognitionResponse, RequestStatus, Session,
+  PersonalMonthlySummaryResponse, PersonalSessionProfile, PunchAction, RecognitionResponse, RequestStatus, Session,
 } from '../types/face'
 import type { EnrollmentValidation, PoseId, QualityPolicy } from '../enrollment/types'
 
@@ -85,6 +85,12 @@ export const getPersonalProfile = (token: string, signal?: AbortSignal) =>
 export const getPersonalAttendanceRecords = (token: string, start: string, end: string, signal?: AbortSignal) =>
   request<AttendanceRecords>(
     `/api/me/attendance/records?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`,
+    { headers: personalHeaders(token), signal },
+  )
+
+export const getPersonalAttendanceSummary = (token: string, month: string, signal?: AbortSignal) =>
+  request<PersonalMonthlySummaryResponse>(
+    `/api/me/attendance/summary?month=${encodeURIComponent(month)}`,
     { headers: personalHeaders(token), signal },
   )
 
