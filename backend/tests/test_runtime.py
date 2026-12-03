@@ -617,6 +617,123 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "FACE_ADMIN_API_KEY of at least 32"):
             replace(settings, production_api_key_min_length=32)
 
+    def test_production_public_kiosk_opt_in_opens_attendance_while_protecting_admin_and_privacy(self):
+        admin_key = "AdminSecretKey_Production_123456"
+        kiosk_key = "KioskSecretKey_Production_123456"
+        env = {
+            "APP_ENV": "production",
+            "STORAGE_BACKEND": "sqlite",
+            "FACE_DATA_DIR": str(self.settings.data_dir),
+            "FACE_ADMIN_API_KEY": admin_key,
+            "FACE_KIOSK_API_KEY": kiosk_key,
+            "FACE_PUBLIC_KIOSK": "true",
+        }
+        with patch.dict("os.environ", env, clear=True), patch("dotenv.load_dotenv"):
+            settings = Settings.from_env()
+        self.assertTrue(settings.public_kiosk)
+
+        with patch.dict("os.environ", {**env, "FACE_PUBLIC_KIOSK": "maybe"}, clear=True), patch("dotenv.load_dotenv"):
+            with self.assertRaisesRegex(ValueError, "FACE_PUBLIC_KIOSK must be true or false"):
+                Settings.from_env()
+
+        with patch.dict("os.environ", {**env, "FACE_PUBLIC_KIOSK": ""}, clear=True), patch("dotenv.load_dotenv"):
+            self.assertFalse(Settings.from_env().public_kiosk)
+
+        client = self.start(settings)
+        try:
+            admin_headers = {"Authorization": f"Bearer {admin_key}"}
+            kiosk_headers = {"Authorization": f"Bearer {kiosk_key}"}
+
+            session_res = client.get("/api/session")
+            self.assertEqual(session_res.status_code, 200)
+            self.assertEqual(session_res.json(), {"role": "kiosk", "authentication_required": True})
+            self.assertEqual(client.get("/api/identify/status").status_code, 200)
+            self.assertEqual(client.get("/api/identify/status", headers=kiosk_headers).status_code, 200)
+
+            self.assertEqual(client.get("/api/session", headers={"Authorization": "Bearer wrong-key"}).status_code, 401)
+            self.assertEqual(client.get("/api/session", headers={"Authorization": "Token invalid"}).status_code, 401)
+
+            admin_gets = (
+                "/api/employees",
+                "/api/attendance",
+                "/api/attendance/records",
+                "/api/enrollment/policy",
+                f"/api/recognition-requests/{uuid4()}",
+            )
+            for path in admin_gets:
+                self.assertEqual(client.get(path).status_code, 403, path)
+                self.assertEqual(client.get(path, headers=kiosk_headers).status_code, 403, path)
+
+            enroll_payload = {
+                "data": {"name": "Nhân viên Kiosk", "consent": "true"},
+                "files": {"image": ("enroll.jpg", b"fake", "image/jpeg")},
+            }
+            validate_files = {"image": ("check.jpg", b"fake", "image/jpeg")}
+            self.assertEqual(client.post("/api/enrollment/validate", files=validate_files).status_code, 403)
+            self.assertEqual(
+                client.post("/api/enrollment/validate", headers=kiosk_headers, files=validate_files).status_code, 403
+            )
+            self.assertEqual(client.post("/api/employees", **enroll_payload).status_code, 403)
+            self.assertEqual(client.post("/api/employees", headers=kiosk_headers, **enroll_payload).status_code, 403)
+            self.assertEqual(client.put("/api/employees/emp-1/face", **enroll_payload).status_code, 403)
+            self.assertEqual(
+                client.post(
+                    "/api/recognize",
+                    data={"request_id": str(uuid4()), "action": "auto"},
+                    files={"image": ("frame.jpg", b"fake", "image/jpeg")},
+                ).status_code,
+                403,
+            )
+
+            for path in (
+                "/api/me",
+                "/api/me/attendance/records",
+                "/api/me/attendance/summary",
+                f"/api/me/punch-requests/{uuid4()}",
+            ):
+                self.assertEqual(client.get(path).status_code, 401, path)
+            self.assertEqual(
+                client.post("/api/me/punch", json={"request_id": str(uuid4()), "action": "in"}).status_code,
+                401,
+            )
+
+            admin_session = client.get("/api/session", headers=admin_headers)
+            self.assertEqual(admin_session.status_code, 200)
+            self.assertEqual(admin_session.json(), {"role": "admin", "authentication_required": True})
+            enrolled = client.post("/api/employees", headers=admin_headers, **enroll_payload)
+            self.assertEqual(enrolled.status_code, 201, enrolled.text)
+            employee_id = enrolled.json()["employee_id"]
+            self.assertEqual(len(client.get("/api/employees", headers=admin_headers).json()), 1)
+
+            self.vision.spoof = True
+            spoof_res = client.post("/api/identify", files={"image": ("spoof.jpg", b"fake", "image/jpeg")})
+            self.assertEqual(spoof_res.status_code, 403)
+            self.vision.spoof = False
+
+            ident = client.post("/api/identify", files={"image": ("live.jpg", b"fake", "image/jpeg")})
+            self.assertEqual(ident.status_code, 200, ident.text)
+            emp_headers = {"X-Employee-Session": ident.json()["session_token"]}
+
+            me_res = client.get("/api/me", headers=emp_headers)
+            self.assertEqual(me_res.status_code, 200)
+            self.assertEqual(me_res.json()["employee"]["employee_id"], employee_id)
+            self.assertEqual(client.get("/api/me/attendance/records", headers=emp_headers).status_code, 200)
+            self.assertEqual(client.get("/api/me/attendance/summary", headers=emp_headers).status_code, 200)
+
+            punch_res = client.post(
+                "/api/me/punch",
+                headers=emp_headers,
+                json={"request_id": str(uuid4()), "action": "in"},
+            )
+            self.assertEqual(punch_res.status_code, 200, punch_res.text)
+
+            self.assertEqual(
+                client.get("/api/me/attendance/summary", headers={**admin_headers, **emp_headers}).status_code,
+                401,
+            )
+        finally:
+            client.__exit__(None, None, None)
+
     def test_personal_monthly_summary_work_units_late_hours_and_employee_isolation(self):
         tz = ZoneInfo(self.settings.timezone)
         alice = self.vision.vector.copy()

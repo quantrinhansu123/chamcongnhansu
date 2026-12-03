@@ -20,7 +20,9 @@ Tạo Blueprint từ repo và chọn `render.yaml`. Điền:
 
 Nếu tên miền chưa bị dùng, frontend dự kiến là `https://chamcongeco-test.onrender.com`. Luôn kiểm tra URL Render trả về; nếu có hậu tố, sửa `FACE_CORS_ORIGINS` đúng URL đó và redeploy backend. Không dùng CORS `*`. Hai khóa admin/kiosk được Render tạo riêng; lưu và bàn giao qua kênh riêng, không commit hoặc đặt trong `VITE_*`.
 
-Production mặc định yêu cầu mã quản trị và mã trạm từ 32 ký tự. Để dùng mã từ 10 ký tự, thêm `FACE_PRODUCTION_API_KEY_MIN_LENGTH=10` trong Environment của backend Render rồi đặt `FACE_ADMIN_API_KEY` và `FACE_KIOSK_API_KEY` theo nhu cầu. Hai mã phải khác nhau và chỉ chứa ký tự ASCII không có khoảng trắng. Chọn **Save and deploy** sau khi đổi mã.
+Production mặc định yêu cầu mã quản trị và mã trạm từ 32 ký tự và khóa trạm mặc định bằng cổng xác thực (`401` khi chưa gửi mã). Để dùng mã từ 10 ký tự, thêm `FACE_PRODUCTION_API_KEY_MIN_LENGTH=10` trong Environment của backend Render rồi đặt `FACE_ADMIN_API_KEY` và `FACE_KIOSK_API_KEY` theo nhu cầu. Hai mã phải khác nhau và chỉ chứa ký tự ASCII không có khoảng trắng.
+
+Nếu muốn trạm chấm công vào thẳng màn hình chấm công/tổng hợp công cá nhân qua khuôn mặt mà không bắt nhập mã trạm, thêm biến môi trường `FACE_PUBLIC_KIOSK=true` trong Environment của backend service trên Render (ví dụ `chamcongnhansu`) rồi chọn **Save and deploy**. Khi bật cờ này, toàn bộ route quản trị vẫn trả `403` nếu thiếu `FACE_ADMIN_API_KEY`, mã sai vẫn trả `401`, và `/api/me/*` vẫn bắt buộc xác thực khuôn mặt sống (`X-Employee-Session`). Chọn **Save and deploy** sau khi thay đổi cấu hình.
 
 Docker build nhận `FACE_DOWNLOAD_MODELS=1`, tải đủ bốn model và xác minh SHA-256 trước khi tạo image. Khởi động dùng `$PORT`, một Uvicorn worker và một luồng CPU cho AI. Không cần chạy bước tải model sau deploy. Docker Compose tiếp tục dùng volume model như trước vì build arg mặc định là `0`.
 

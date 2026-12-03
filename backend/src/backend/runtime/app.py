@@ -174,9 +174,9 @@ def create_app(settings: Settings | None = None, *, vision=None, store=None, pho
             return "admin"
         value = request.headers.get("authorization", "")
         if not value:
-            # Local development without a separate kiosk key runs as kiosk by default;
-            # production and dual-key setups always require an explicit Bearer key.
-            if settings.environment == "development" and not settings.kiosk_key:
+            # Opt-in public kiosk (FACE_PUBLIC_KIOSK=true) or local development without a separate
+            # kiosk key allows unauthenticated requests as kiosk only; admin and personal routes keep their checks.
+            if settings.public_kiosk or (settings.environment == "development" and not settings.kiosk_key):
                 return "kiosk"
             raise AppError("authentication_required", "Nhập mã truy cập của trạm để tiếp tục.", 401)
         token = value[7:] if value.startswith("Bearer ") else ""

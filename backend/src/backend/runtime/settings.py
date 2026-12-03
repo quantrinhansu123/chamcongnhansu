@@ -15,6 +15,19 @@ def _parse_hhmm(value: str, field_name: str) -> time:
     return time.fromisoformat(value)
 
 
+def _parse_bool(value: str, field_name: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be true or false")
+    normalized = value.strip().lower()
+    if normalized in {"", "0", "false", "no", "off"}:
+        return False
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    raise ValueError(f"{field_name} must be true or false")
+
+
 @dataclass(frozen=True)
 class Settings:
     environment: str = "development"
@@ -50,6 +63,7 @@ class Settings:
     supabase_secret_key: str = ""
     cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
     production_api_key_min_length: int = 32
+    public_kiosk: bool = False
 
     def __post_init__(self):
         for name in (
@@ -168,5 +182,8 @@ class Settings:
             ),
             production_api_key_min_length=value(
                 "FACE_PRODUCTION_API_KEY_MIN_LENGTH", d.production_api_key_min_length, int
+            ),
+            public_kiosk=value(
+                "FACE_PUBLIC_KIOSK", d.public_kiosk, lambda raw: _parse_bool(raw, "FACE_PUBLIC_KIOSK")
             ),
         )
