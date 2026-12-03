@@ -37,6 +37,7 @@ class Settings:
     supabase_url: str = ""
     supabase_secret_key: str = ""
     cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
+    production_api_key_min_length: int = 32
 
     def __post_init__(self):
         for name in (
@@ -74,14 +75,16 @@ class Settings:
         if not 30 <= self.personal_session_ttl_seconds <= 900:
             raise ValueError("FACE_PERSONAL_SESSION_TTL_SECONDS must be between 30 and 900")
         ZoneInfo(self.timezone)
-        if self.environment == "production" and len(self.admin_key) < 32:
-            raise ValueError("Production requires FACE_ADMIN_API_KEY of at least 32 characters")
-        if self.kiosk_key and (len(self.kiosk_key) < 32 or self.kiosk_key == self.admin_key):
-            raise ValueError("FACE_KIOSK_API_KEY must be distinct and at least 32 characters")
-        # Local development may use a short admin code (>= 6 chars); production stays strict.
-        min_admin_key = 6 if self.environment == "development" else 32
-        if self.admin_key and len(self.admin_key) < min_admin_key:
-            raise ValueError(f"FACE_ADMIN_API_KEY must have at least {min_admin_key} characters")
+        if self.production_api_key_min_length < 10:
+            raise ValueError("FACE_PRODUCTION_API_KEY_MIN_LENGTH must be at least 10")
+        production = self.environment == "production"
+        min_key_length = self.production_api_key_min_length if production else 32
+        if production and len(self.admin_key) < min_key_length:
+            raise ValueError(f"Production requires FACE_ADMIN_API_KEY of at least {min_key_length} characters")
+        if self.kiosk_key and (len(self.kiosk_key) < min_key_length or self.kiosk_key == self.admin_key):
+            raise ValueError(f"FACE_KIOSK_API_KEY must be distinct and at least {min_key_length} characters")
+        if not production and self.admin_key and len(self.admin_key) < 6:
+            raise ValueError("FACE_ADMIN_API_KEY must have at least 6 characters")
         if self.kiosk_key and not self.admin_key:
             raise ValueError("Kiosk authentication requires an admin key")
         if any(
@@ -138,5 +141,8 @@ class Settings:
             supabase_secret_key=value("SUPABASE_SECRET_KEY", ""),
             cors_origins=tuple(
                 x.strip() for x in value("FACE_CORS_ORIGINS", ",".join(d.cors_origins)).split(",") if x.strip()
+            ),
+            production_api_key_min_length=value(
+                "FACE_PRODUCTION_API_KEY_MIN_LENGTH", d.production_api_key_min_length, int
             ),
         )

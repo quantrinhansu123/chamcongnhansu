@@ -20,6 +20,8 @@ Tạo Blueprint từ repo và chọn `render.yaml`. Điền:
 
 Nếu tên miền chưa bị dùng, frontend dự kiến là `https://chamcongeco-test.onrender.com`. Luôn kiểm tra URL Render trả về; nếu có hậu tố, sửa `FACE_CORS_ORIGINS` đúng URL đó và redeploy backend. Không dùng CORS `*`. Hai khóa admin/kiosk được Render tạo riêng; lưu và bàn giao qua kênh riêng, không commit hoặc đặt trong `VITE_*`.
 
+Production mặc định yêu cầu mã quản trị và mã trạm từ 32 ký tự. Để dùng mã từ 10 ký tự, thêm `FACE_PRODUCTION_API_KEY_MIN_LENGTH=10` trong Environment của backend Render rồi đặt `FACE_ADMIN_API_KEY` và `FACE_KIOSK_API_KEY` theo nhu cầu. Hai mã phải khác nhau và chỉ chứa ký tự ASCII không có khoảng trắng. Chọn **Save and deploy** sau khi đổi mã.
+
 Docker build nhận `FACE_DOWNLOAD_MODELS=1`, tải đủ bốn model và xác minh SHA-256 trước khi tạo image. Khởi động dùng `$PORT`, một Uvicorn worker và một luồng CPU cho AI. Không cần chạy bước tải model sau deploy. Docker Compose tiếp tục dùng volume model như trước vì build arg mặc định là `0`.
 
 Frontend dùng Bun 1.4.0/Node 24.14.0, tự chuẩn bị MediaPipe/model local và lấy `VITE_API_URL` từ URL backend trong Blueprint. Nếu tạo dịch vụ bằng CLI/API, phải cấu hình Dockerfile `backend/Dockerfile`, context repo root; frontend root `frontend`, build `bun install --frozen-lockfile && bun run build`, publish `dist`, cùng các biến, rewrite và headers trong Blueprint. Không truyền khóa Supabase hoặc khóa admin/kiosk vào frontend.

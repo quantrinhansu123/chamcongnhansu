@@ -584,6 +584,39 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/me", headers=hdr2).status_code, 401)
         self.assertEqual(self.client.get("/api/me/attendance/records", headers=hdr2).status_code, 401)
 
+    def test_production_accepts_configured_short_keys_with_distinct_roles(self):
+        admin_key = "testAdmin@"
+        kiosk_key = "testKiosk@"
+        env = {
+            "APP_ENV": "production",
+            "FACE_DATA_DIR": self.temp.name,
+            "FACE_PRODUCTION_API_KEY_MIN_LENGTH": "10",
+            "FACE_ADMIN_API_KEY": admin_key,
+            "FACE_KIOSK_API_KEY": kiosk_key,
+        }
+        with patch.dict("os.environ", env, clear=True), patch("dotenv.load_dotenv"):
+            settings = Settings.from_env()
+
+        self.client.__exit__(None, None, None)
+        self.client = self.start(settings)
+        admin_headers = {"Authorization": f"Bearer {admin_key}"}
+        kiosk_headers = {"Authorization": f"Bearer {kiosk_key}"}
+        self.assertEqual(self.client.get("/api/session").status_code, 401)
+        self.assertEqual(self.client.get("/api/session", headers=admin_headers).json()["role"], "admin")
+        self.assertEqual(self.client.get("/api/session", headers=kiosk_headers).json()["role"], "kiosk")
+        self.assertEqual(self.client.get("/api/employees", headers=kiosk_headers).status_code, 403)
+
+        with self.assertRaisesRegex(ValueError, "FACE_PRODUCTION_API_KEY_MIN_LENGTH"):
+            replace(settings, production_api_key_min_length=9)
+        with self.assertRaisesRegex(ValueError, "FACE_ADMIN_API_KEY of at least 10"):
+            replace(settings, admin_key=admin_key[:-1])
+        with self.assertRaisesRegex(ValueError, "FACE_KIOSK_API_KEY must be distinct and at least 10"):
+            replace(settings, kiosk_key=kiosk_key[:-1])
+        with self.assertRaisesRegex(ValueError, "FACE_KIOSK_API_KEY must be distinct"):
+            replace(settings, kiosk_key=admin_key)
+        with self.assertRaisesRegex(ValueError, "FACE_ADMIN_API_KEY of at least 32"):
+            replace(settings, production_api_key_min_length=32)
+
     def test_development_admin_key_without_kiosk_defaults_to_kiosk_while_production_requires_auth(self):
         self.client.__exit__(None, None, None)
         admin = "a" * 32
@@ -825,7 +858,7 @@ class GalleryAndVisionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Settings(admin_key="x" * 32, kiosk_key="x" * 32)
 
-    def test_short_admin_code_is_allowed_only_in_local_development(self):
+    def test_six_character_admin_code_is_allowed_only_in_local_development(self):
         self.assertEqual(Settings(environment="development", admin_key="123456").admin_key, "123456")
         with self.assertRaises(ValueError):
             Settings(environment="development", admin_key="12345")
