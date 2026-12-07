@@ -312,7 +312,7 @@ test('24/7 always-on camera, multi-face vertical right queue, batch check-in/out
     await page.locator('.face-queue-card').nth(2).waitFor({ timeout: 15_000 })
     assert.ok(batchIdentifyCalls >= 1)
     assert.equal(await page.locator('.camera-status strong').innerText(), 'Camera đang bật 24/24')
-    assert.equal(await page.locator('.camera-mode-tag').innerText(), 'Nhận diện nhóm · tối đa 4')
+    assert.equal(await page.locator('.camera-mode-tag').count(), 0)
     assert.equal(await page.locator('video').evaluate(video => video.srcObject !== null), true, 'camera must remain active after recognition')
 
     // All 3 recognized cards display cropped face thumbnails and sit in the right-hand vertical stack.
@@ -398,12 +398,12 @@ test('24/7 always-on camera, multi-face vertical right queue, batch check-in/out
     await page.setViewportSize({ width: 390, height: 844 })
     await page.screenshot({ path: 'node_modules/.cache/kiosk-preview/multi-390.png', fullPage: true })
 
-    // 7. Nearest-face mode (PA1): shows nearest tag and auto-selects the single face for immediate Xem.
+    // 7. Nearest-face mode (PA1): auto-selects the single face for immediate Xem.
     mode = 'nearest'
     await page.setViewportSize({ width: 1440, height: 1000 })
     await page.reload()
     await page.locator('.face-queue-card').first().waitFor({ timeout: 15_000 })
-    assert.equal(await page.locator('.camera-mode-tag').innerText(), 'Ưu tiên gần camera nhất')
+    assert.equal(await page.locator('.camera-mode-tag').count(), 0)
     assert.equal(await page.locator('.face-queue-card').count(), 1)
     assert.equal(await page.locator('.kiosk-action-view').isDisabled(), false)
 

@@ -24,11 +24,11 @@ const VIEW_MODAL_IDLE_CLOSE_MS = 45_000
 const formatTime = (value: string | null) =>
   value
     ? new Intl.DateTimeFormat('vi-VN', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        timeZone: ZONE,
-      }).format(new Date(value))
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      timeZone: ZONE,
+    }).format(new Date(value))
     : '—'
 
 export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
@@ -272,7 +272,6 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
     }
     dismissTimersRef.current.clear()
     pendingIntentRef.current.clear()
-    cooldownUntilRef.current.clear()
     for (const item of queueRef.current) {
       void logoutPersonalSession(item.sessionToken)
     }
@@ -438,10 +437,10 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
     : null
   const viewingSession: PersonalSession | null = viewingItem
     ? {
-        token: viewingItem.sessionToken,
-        employee: viewingItem.employee,
-        expiresAt: viewingItem.expiresAt,
-      }
+      token: viewingItem.sessionToken,
+      employee: viewingItem.employee,
+      expiresAt: viewingItem.expiresAt,
+    }
     : null
 
   const handleViewingSessionUpdated = useCallback((updatedEmployee: EmployeeAttendance) => {
@@ -451,10 +450,10 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
       prev.map(item =>
         item.employeeId === updatedEmployee.employee_id
           ? {
-              ...item,
-              employee: updatedEmployee,
-              checked: false,
-            }
+            ...item,
+            employee: updatedEmployee,
+            checked: false,
+          }
           : item,
       ),
     )
@@ -519,7 +518,6 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
             hasEmployees={compatible}
             disabled={loading || !compatible}
             mode={mode}
-            maxFaces={maxFaces}
             isPausedByUser={camera.isPausedByUser}
             onStart={() => {
               setBatchNotice(null)
@@ -535,8 +533,6 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
             selectedEmployeeId={selectedEmployeeId}
             punchingAction={punchingAction}
             batchNotice={batchNotice}
-            mode={mode}
-            maxFaces={maxFaces}
             onSelectCard={setSelectedEmployeeId}
             onToggleCheck={handleToggleCheck}
             onRemoveItem={empId => removeQueueItem(empId, true)}
@@ -552,7 +548,6 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
         open={viewingSession !== null}
         size="lg"
         className="personal-detail-modal"
-        selectorPrimaryFocus="#personal-name"
         onClose={() => closeViewingModal()}
         preventCloseOnClickOutside={false}
       >
@@ -561,7 +556,7 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
           title={viewingSession ? `Chi tiết chấm công — ${viewingSession.employee.name}` : 'Chi tiết chấm công'}
           iconDescription="Đóng cửa sổ chi tiết"
         />
-        <ModalBody hasScrollingContent>
+        <ModalBody>
           {viewingSession ? (
             <PersonalAttendanceWorkspace
               key={viewingSession.token}

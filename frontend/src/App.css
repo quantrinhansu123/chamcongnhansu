@@ -506,9 +506,6 @@
   justify-content: space-between;
   gap: var(--cds-spacing-03);
 }
-.camera-mode-tag {
-  flex-shrink: 0;
-}
 .kiosk-identify-layout .kiosk-camera-frame {
   position: relative;
   width: 100%;

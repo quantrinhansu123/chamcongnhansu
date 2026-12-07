@@ -1,4 +1,4 @@
-import { Button, Tag } from '@carbon/react'
+import { Button } from '@carbon/react'
 import { PauseOutline, Video } from '@carbon/icons-react'
 import type { RefObject } from 'react'
 import type {
@@ -18,7 +18,6 @@ interface CameraViewProps {
   hasEmployees: boolean
   disabled: boolean
   mode: RecognitionMode
-  maxFaces: number
   isPausedByUser: boolean
   onStart: () => void
   onStop: () => void
@@ -125,7 +124,6 @@ export function CameraView({
   hasEmployees,
   disabled,
   mode,
-  maxFaces,
   isPausedByUser,
   onStart,
   onStop,
@@ -150,9 +148,6 @@ export function CameraView({
             <span>{cameraLabel.detail}</span>
           </div>
         </div>
-        <Tag type="green" size="md" className="camera-mode-tag">
-          {mode === 'multi' ? `Nhận diện nhóm · tối đa ${maxFaces}` : 'Ưu tiên gần camera nhất'}
-        </Tag>
       </div>
 
       <div className={`camera-frame kiosk-camera-frame${hasSpoof ? ' spoof-detected' : ''}`}>

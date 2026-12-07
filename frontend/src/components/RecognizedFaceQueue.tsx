@@ -1,6 +1,6 @@
 import { Button, Checkbox, InlineNotification, Tag } from '@carbon/react'
 import { CheckmarkFilled, Close, UserAvatar, View } from '@carbon/icons-react'
-import type { PunchAction, RecognitionMode, RecognizedQueueItem } from '../types/face'
+import type { PunchAction, RecognizedQueueItem } from '../types/face'
 
 const ZONE = 'Asia/Ho_Chi_Minh'
 
@@ -25,8 +25,6 @@ interface RecognizedFaceQueueProps {
   selectedEmployeeId: string | null
   punchingAction: PunchAction | null
   batchNotice: BatchNotice | null
-  mode: RecognitionMode
-  maxFaces: number
   onSelectCard: (employeeId: string) => void
   onToggleCheck: (employeeId: string) => void
   onRemoveItem: (employeeId: string) => void
@@ -41,8 +39,6 @@ export function RecognizedFaceQueue({
   selectedEmployeeId,
   punchingAction,
   batchNotice,
-  mode,
-  maxFaces,
   onSelectCard,
   onToggleCheck,
   onRemoveItem,
@@ -68,9 +64,7 @@ export function RecognizedFaceQueue({
             </span>
           </div>
           <p className="face-queue-subtitle">
-            {mode === 'multi'
-              ? `Nhận diện đồng loạt tối đa ${maxFaces} người. Bấm chọn 1 khuôn mặt rồi bấm Xem để mở bảng công cá nhân.`
-              : 'Ưu tiên khuôn mặt gần camera nhất. Bấm chọn khuôn mặt để Xem chi tiết hoặc xác nhận chấm công.'}
+            Bấm chọn 1 khuôn mặt rồi bấm Xem để mở bảng công cá nhân.
           </p>
         </div>
         {items.length > 0 ? (
