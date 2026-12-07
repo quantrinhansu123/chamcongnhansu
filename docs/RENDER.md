@@ -24,6 +24,12 @@ Production mặc định yêu cầu mã quản trị và mã trạm từ 32 ký 
 
 Nếu muốn trạm chấm công vào thẳng màn hình chấm công/tổng hợp công cá nhân qua khuôn mặt mà không bắt nhập mã trạm, thêm biến môi trường `FACE_PUBLIC_KIOSK=true` trong Environment của backend service trên Render (ví dụ `chamcongnhansu`) rồi chọn **Save and deploy**. Khi bật cờ này, toàn bộ route quản trị vẫn trả `403` nếu thiếu `FACE_ADMIN_API_KEY`, mã sai vẫn trả `401`, và `/api/me/*` vẫn bắt buộc xác thực khuôn mặt sống (`X-Employee-Session`). Chọn **Save and deploy** sau khi thay đổi cấu hình.
 
+Cấu hình chế độ nhận diện khuôn mặt 24/24 trên Render (tùy chọn):
+- `FACE_RECOGNITION_MODE`: `multi` *(mặc định — nhận diện đồng loạt nhiều khuôn mặt cùng lúc)* hoặc `nearest` *(chỉ ưu tiên khuôn mặt gần camera nhất khi có nhiều người trong khung hình)*.
+- `FACE_MAX_IDENTIFY_FACES`: số khuôn mặt tối đa mỗi lượt ở chế độ `multi` *(mặc định `4`, hợp lệ `1..15`)*.
+- `FACE_LIVENESS_MODE`: `crowd_balanced` *(mặc định — 2 model MiniFASNet khi có 1 mặt, scale `2.7` theo lô khi ≥2 mặt đứng cạnh nhau)* hoặc `strict` *(luôn chạy đủ 2 model)*.
+- `FACE_MULTI_DETECTOR_SIZE`: kích thước detector cho chế độ `multi` *(mặc định `640`)*.
+
 Docker build nhận `FACE_DOWNLOAD_MODELS=1`, tải đủ bốn model và xác minh SHA-256 trước khi tạo image. Khởi động dùng `$PORT`, một Uvicorn worker và một luồng CPU cho AI. Không cần chạy bước tải model sau deploy. Docker Compose tiếp tục dùng volume model như trước vì build arg mặc định là `0`.
 
 Frontend dùng Bun 1.4.0/Node 24.14.0, tự chuẩn bị MediaPipe/model local và lấy `VITE_API_URL` từ URL backend trong Blueprint. Nếu tạo dịch vụ bằng CLI/API, phải cấu hình Dockerfile `backend/Dockerfile`, context repo root; frontend root `frontend`, build `bun install --frozen-lockfile && bun run build`, publish `dist`, cùng các biến, rewrite và headers trong Blueprint. Không truyền khóa Supabase hoặc khóa admin/kiosk vào frontend.

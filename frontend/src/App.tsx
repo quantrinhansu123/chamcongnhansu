@@ -24,7 +24,7 @@ const TITLES: Record<ActiveTab, string> = {
   personnel: 'Danh sách nhân sự',
 }
 const INTROS: Record<ActiveTab, string> = {
-  attendance: 'Quét khuôn mặt bằng Nhận diện AI để chấm công vào/ra và xem lịch sử chấm công của riêng bạn.',
+  attendance: 'Camera luôn bật tự động nhận diện khuôn mặt để xác nhận chấm công vào/ra và xem chi tiết cá nhân.',
   records: 'Xem toàn bộ các lượt chấm công đã lưu theo ngày.',
   enrollment: 'Thêm hồ sơ khuôn mặt để nhân viên bắt đầu chấm công.',
   personnel: 'Nhân viên đã đăng ký trong hệ thống.',

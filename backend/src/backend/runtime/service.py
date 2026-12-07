@@ -60,6 +60,8 @@ class AttendanceApplication:
         return dict(
             has_employees=bool(employees),
             has_compatible_employees=any(employee["compatible"] for employee in employees),
+            recognition_mode=self.settings.recognition_mode,
+            max_identify_faces=self.settings.max_identify_faces,
         )
 
     def _public_employee_attendance(self, employee: dict, row: dict | None) -> dict:
@@ -251,14 +253,14 @@ class AttendanceApplication:
                 match = (employee, distance)
         return faces, match
 
-    def identify(self, raw: bytes, station_role: str):
-        """Identify a live face and issue a short-lived personal session without writing attendance."""
-        faces, match = self._match_live_face(raw)
-        if match is None:
-            return dict(status="unmatched", faces=faces, employee=None, session_token=None, expires_at=None)
-        employee, distance = match
-        now = self.clock()
-        row = self.store.get_employee_attendance(now.date().isoformat(), employee["employee_id"])
+    def _issue_personal_session(
+        self,
+        employee: dict,
+        distance: float,
+        faces: list[dict],
+        station_role: str,
+        now: datetime,
+    ) -> tuple[str, datetime]:
         token = secrets.token_urlsafe(32)
         token_hash = self._token_hash(token)
         expires_at = now + timedelta(seconds=self.settings.personal_session_ttl_seconds)
@@ -280,12 +282,187 @@ class AttendanceApplication:
             self._personal_sessions.move_to_end(token_hash)
             while len(self._personal_sessions) > 1000:
                 self._personal_sessions.popitem(last=False)
+        return token, expires_at
+
+    def identify(self, raw: bytes, station_role: str):
+        """Identify a live face and issue a short-lived personal session without writing attendance."""
+        faces, match = self._match_live_face(raw)
+        if match is None:
+            return dict(status="unmatched", faces=faces, employee=None, session_token=None, expires_at=None)
+        employee, distance = match
+        now = self.clock()
+        row = self.store.get_employee_attendance(now.date().isoformat(), employee["employee_id"])
+        token, expires_at = self._issue_personal_session(employee, float(distance), faces, station_role, now)
         return dict(
             status="identified",
             faces=faces,
             employee=self._public_employee_attendance(employee, row),
             session_token=token,
             expires_at=expires_at,
+        )
+
+    def identify_batch(self, raw: bytes, station_role: str):
+        """Identify nearest face or multiple simultaneous faces and issue personal sessions without writing attendance."""
+        mode = self.settings.recognition_mode
+        max_faces = 1 if mode == "nearest" else self.settings.max_identify_faces
+        if hasattr(self.vision, "analyze_faces"):
+            analysis = self.vision.analyze_faces(
+                raw,
+                mode=mode,
+                max_faces=max_faces,
+                liveness=True,
+                liveness_mode=self.settings.liveness_mode,
+            )
+            analyzed_faces = analysis.faces
+            total_detected = analysis.total_detected
+        else:
+            single = self.vision.analyze(raw, liveness=True)
+            analyzed_faces = tuple(
+                type(
+                    "_CompatFace",
+                    (),
+                    {
+                        "location": f.location,
+                        "embedding": f.embedding,
+                        "status": "ready" if f.embedding is not None else "quality_failed",
+                        "issue": None if f.embedding is not None else "face_count",
+                    },
+                )()
+                for f in single.faces[:max_faces]
+            )
+            total_detected = len(single.faces)
+
+        if not analyzed_faces:
+            return dict(mode=mode, status="no_face", faces=[], identified=[], total_detected=total_detected)
+
+        ready_indices = [idx for idx, f in enumerate(analyzed_faces) if f.status == "ready" and f.embedding is not None]
+        ready_embeddings = [analyzed_faces[idx].embedding for idx in ready_indices]
+        batch_matches = (
+            self.gallery.match_batch(
+                ready_embeddings,
+                threshold=self.settings.cosine_threshold,
+                margin=self.settings.recognition_margin,
+            )
+            if ready_embeddings
+            else []
+        )
+        match_by_index = {
+            idx: pair for idx, pair in zip(ready_indices, batch_matches, strict=True)
+        }
+
+        now = self.clock()
+        today = now.date().isoformat()
+        faces_out: list[dict] = []
+        identified_out: list[dict] = []
+        seen_employee_ids: set[str] = set()
+        has_spoof = False
+
+        for idx, face in enumerate(analyzed_faces):
+            top, right, bottom, left = face.location
+            loc_dict = dict(top=top, right=right, bottom=bottom, left=left)
+            if face.status == "spoof":
+                has_spoof = True
+                faces_out.append(
+                    dict(
+                        employee_id=None,
+                        name="Nghi ảnh hoặc màn hình",
+                        distance=None,
+                        location=loc_dict,
+                        status="spoof",
+                        issue=face.issue or "spoof_detected",
+                    )
+                )
+                continue
+            if face.status == "ignored":
+                faces_out.append(
+                    dict(
+                        employee_id=None,
+                        name="Đang ưu tiên người gần nhất",
+                        distance=None,
+                        location=loc_dict,
+                        status="ignored",
+                        issue=face.issue,
+                    )
+                )
+                continue
+            if face.status != "ready":
+                faces_out.append(
+                    dict(
+                        employee_id=None,
+                        name="Chưa đủ rõ mặt",
+                        distance=None,
+                        location=loc_dict,
+                        status="quality_failed",
+                        issue=face.issue,
+                    )
+                )
+                continue
+
+            employee_id, distance = match_by_index.get(idx, (None, None))
+            employee = self._snapshot_employee(employee_id) if employee_id else None
+            if employee is None:
+                faces_out.append(
+                    dict(
+                        employee_id=None,
+                        name="Chưa nhận diện",
+                        distance=float(distance) if distance is not None else None,
+                        location=loc_dict,
+                        status="unmatched",
+                        issue=None,
+                    )
+                )
+                continue
+
+            face_entry = dict(
+                employee_id=employee["employee_id"],
+                name=employee["name"],
+                distance=float(distance) if distance is not None else None,
+                location=loc_dict,
+                status="identified",
+                issue=None,
+            )
+            faces_out.append(face_entry)
+
+            if employee["employee_id"] in seen_employee_ids:
+                continue
+            seen_employee_ids.add(employee["employee_id"])
+            row = self.store.get_employee_attendance(today, employee["employee_id"])
+            public_emp = self._public_employee_attendance(employee, row)
+            session_face = dict(
+                employee_id=employee["employee_id"],
+                name=employee["name"],
+                distance=float(distance) if distance is not None else 0.0,
+                location=loc_dict,
+            )
+            token, expires_at = self._issue_personal_session(
+                employee,
+                float(distance) if distance is not None else 0.0,
+                [session_face],
+                station_role,
+                now,
+            )
+            identified_out.append(
+                dict(
+                    employee=public_emp,
+                    session_token=token,
+                    expires_at=expires_at,
+                    distance=float(distance) if distance is not None else 0.0,
+                    location=loc_dict,
+                )
+            )
+
+        if identified_out:
+            overall = "identified"
+        elif has_spoof:
+            overall = "spoof_detected"
+        else:
+            overall = "unmatched"
+        return dict(
+            mode=mode,
+            status=overall,
+            faces=faces_out,
+            identified=identified_out,
+            total_detected=total_detected,
         )
 
     def require_personal_session(self, token: str | None, station_role: str) -> PersonalSession:
@@ -575,6 +752,156 @@ class AttendanceApplication:
             model_id=session.model_id,
             faces=list(session.faces),
             distance=session.distance,
+        )
+
+    def personal_punch_batch(self, items: list[dict], action: str, station_role: str):
+        """Record check-in or check-out independently for each verified personal session in a batch."""
+        if not 1 <= len(items) <= 20:
+            raise AppError("batch_size", "Chọn từ 1 đến 20 nhân viên cho mỗi lượt chấm công.", 422)
+        today = self.clock().date().isoformat()
+        results: list[dict] = []
+        seen_employees: set[str] = set()
+        succeeded = 0
+        skipped = 0
+        failed = 0
+
+        for item in items:
+            token = item["session_token"]
+            request_id = str(item["request_id"])
+            try:
+                session = self.require_personal_session(token, station_role)
+            except AppError as error:
+                failed += 1
+                results.append(
+                    dict(
+                        employee_id=None,
+                        name=None,
+                        request_id=request_id,
+                        status="failed",
+                        action=action,
+                        replayed=False,
+                        attendance=None,
+                        code=error.code,
+                        detail=error.message,
+                    )
+                )
+                continue
+
+            employee = self._snapshot_employee(session.employee_id)
+            emp_name = employee["name"] if employee else session.employee_id
+            if session.employee_id in seen_employees:
+                skipped += 1
+                results.append(
+                    dict(
+                        employee_id=session.employee_id,
+                        name=emp_name,
+                        request_id=request_id,
+                        status="skipped",
+                        action=action,
+                        replayed=False,
+                        attendance=None,
+                        code="duplicate_in_batch",
+                        detail="Nhân viên đã có trong cùng lượt xác nhận này.",
+                    )
+                )
+                continue
+            seen_employees.add(session.employee_id)
+
+            # Allow idempotent replays of an already confirmed request_id to pass through personal_punch.
+            existing_req = self.personal_request_status(session, request_id)
+            is_replay_confirmed = bool(existing_req and existing_req.get("status") == "confirmed")
+            if not is_replay_confirmed and employee is not None:
+                row = self.store.get_employee_attendance(today, session.employee_id)
+                public_emp = self._public_employee_attendance(employee, row)
+                if action == "in" and public_emp["is_arrive"]:
+                    skipped += 1
+                    results.append(
+                        dict(
+                            employee_id=session.employee_id,
+                            name=emp_name,
+                            request_id=request_id,
+                            status="skipped",
+                            action=action,
+                            replayed=False,
+                            attendance=public_emp,
+                            code="already_checked_in",
+                            detail="Đã chấm công vào hôm nay; giữ nguyên giờ vào ban đầu.",
+                        )
+                    )
+                    continue
+                if action == "out" and not public_emp["is_arrive"]:
+                    skipped += 1
+                    results.append(
+                        dict(
+                            employee_id=session.employee_id,
+                            name=emp_name,
+                            request_id=request_id,
+                            status="skipped",
+                            action=action,
+                            replayed=False,
+                            attendance=public_emp,
+                            code="arrival_required",
+                            detail="Chưa chấm công vào hôm nay nên chưa thể chấm công ra.",
+                        )
+                    )
+                    continue
+                if action == "out" and public_emp["departed_at"] is not None:
+                    skipped += 1
+                    results.append(
+                        dict(
+                            employee_id=session.employee_id,
+                            name=emp_name,
+                            request_id=request_id,
+                            status="skipped",
+                            action=action,
+                            replayed=False,
+                            attendance=public_emp,
+                            code="already_checked_out",
+                            detail="Đã chấm công ra hôm nay; giữ nguyên giờ ra đã lưu.",
+                        )
+                    )
+                    continue
+
+            try:
+                punch = self.personal_punch(session, request_id, action)
+                attendance_list = punch.get("attendance") or []
+                att = attendance_list[0] if attendance_list else None
+                succeeded += 1
+                results.append(
+                    dict(
+                        employee_id=session.employee_id,
+                        name=emp_name,
+                        request_id=request_id,
+                        status="confirmed",
+                        action=punch.get("action") or action,
+                        replayed=bool(punch.get("replayed", False)),
+                        attendance=att,
+                        code=None,
+                        detail=None,
+                    )
+                )
+            except AppError as error:
+                failed += 1
+                results.append(
+                    dict(
+                        employee_id=session.employee_id,
+                        name=emp_name,
+                        request_id=request_id,
+                        status="failed",
+                        action=action,
+                        replayed=False,
+                        attendance=None,
+                        code=error.code,
+                        detail=error.message,
+                    )
+                )
+
+        return dict(
+            action=action,
+            results=results,
+            succeeded_count=succeeded,
+            skipped_count=skipped,
+            failed_count=failed,
         )
 
     def recognize(self, raw: bytes, request_id: str, action: str = "auto"):

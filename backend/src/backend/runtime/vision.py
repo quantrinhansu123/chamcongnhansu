@@ -34,6 +34,24 @@ class Face:
 
 
 @dataclass(frozen=True)
+class AnalyzedFace:
+    location: tuple[int, int, int, int]
+    embedding: np.ndarray | None = None
+    status: str = "ready"  # ready | spoof | quality_failed | ignored
+    issue: str | None = None
+    liveness_score: float | None = None
+    quality: dict | None = None
+
+
+@dataclass(frozen=True)
+class BatchAnalysis:
+    image: np.ndarray
+    faces: tuple[AnalyzedFace, ...]
+    stages_ms: dict[str, float]
+    total_detected: int = 0
+
+
+@dataclass(frozen=True)
 class Analysis:
     image: np.ndarray
     faces: tuple[Face, ...]
@@ -70,6 +88,49 @@ def decode(raw: bytes, max_pixels: int) -> np.ndarray:
     ) as error:
         raise AppError("invalid_image", "Không đọc được ảnh JPG/PNG.") from error
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+
+
+def decode_fast(raw: bytes, max_pixels: int) -> np.ndarray:
+    """Fast OpenCV JPEG/PNG decode with strict format and dimension checks."""
+    if not raw or not (raw.startswith(b"\xff\xd8\xff") or raw.startswith(b"\x89PNG\r\n\x1a\n")):
+        raise AppError("invalid_image", "Không đọc được ảnh JPG/PNG.")
+    arr = np.frombuffer(raw, dtype=np.uint8)
+    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if bgr is None or bgr.ndim != 3 or bgr.shape[2] != 3:
+        raise AppError("invalid_image", "Không đọc được ảnh JPG/PNG.")
+    height, width = bgr.shape[:2]
+    if width * height > max_pixels:
+        raise AppError("image_dimensions", "Ảnh không hợp lệ hoặc có kích thước quá lớn.")
+    if min(width, height) < 32:
+        raise AppError("image_dimensions", "Ảnh quá nhỏ để nhận diện.")
+    return bgr
+
+
+def _box_location(image: np.ndarray, box: np.ndarray) -> tuple[int, int, int, int]:
+    x, y, w, h = box[:4]
+    return (
+        max(0, int(y)),
+        min(image.shape[1], int(x + w)),
+        min(image.shape[0], int(y + h)),
+        max(0, int(x)),
+    )
+
+
+def face_proximity_score(box: np.ndarray, landmarks: np.ndarray | None, frame_width: int, frame_height: int) -> float:
+    """Estimate closeness to camera using box scale, inter-ocular distance, and gentle center preference."""
+    x, y, w, h = (float(n) for n in box[:4])
+    size_proxy = float(np.sqrt(max(1.0, w * h)))
+    if landmarks is not None:
+        pts = np.asarray(landmarks, dtype=np.float64)
+        if pts.shape == (5, 2) and np.isfinite(pts).all():
+            iod = float(np.hypot(pts[1, 0] - pts[0, 0], pts[1, 1] - pts[0, 1]))
+            if iod > 1.0:
+                size_proxy = 0.65 * size_proxy + 0.35 * (iod * 2.4)
+    cx = (x + w * 0.5) / max(1, frame_width)
+    cy = (y + h * 0.5) / max(1, frame_height)
+    center_dist = float(np.hypot(cx - 0.5, cy - 0.5))
+    center_weight = max(0.82, 1.0 - center_dist * 0.25)
+    return size_proxy * center_weight
 
 
 def align(image: np.ndarray, points: np.ndarray) -> np.ndarray:
@@ -160,21 +221,21 @@ class Vision:
             model.run(None, {model.get_inputs()[0].name: np.zeros((1, 80, 80, 3), dtype=np.float32)})
         self.ready = True
 
-    def _detect(self, image):
+    def _detect_with_scores(self, image: np.ndarray, *, size: int | None = None, score_threshold: float = 0.6):
         if self.settings.engine == "dlib":
             rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
             smaller = cv2.resize(rgb, None, fx=0.5, fy=0.5)
             result = []
             for box in self.detector(smaller, 1):
                 x, y, right, bottom = [int(n * 2) for n in (box.left(), box.top(), box.right(), box.bottom())]
-                result.append((np.array([x, y, right - x, bottom - y]), None))
+                result.append((np.array([x, y, right - x, bottom - y], dtype=np.float32), None, 0.99))
             return result
-        size = self.settings.detector_size
-        ratio = min(size / image.shape[0], size / image.shape[1])
-        new_w, new_h = int(image.shape[1] * ratio), int(image.shape[0] * ratio)
-        canvas = np.zeros((size, size, 3), dtype=np.uint8)
+        det_size = size or self.settings.detector_size
+        ratio = min(det_size / image.shape[0], det_size / image.shape[1])
+        new_w, new_h = max(1, int(image.shape[1] * ratio)), max(1, int(image.shape[0] * ratio))
+        canvas = np.zeros((det_size, det_size, 3), dtype=np.uint8)
         canvas[:new_h, :new_w] = cv2.resize(image, (new_w, new_h))
-        blob = cv2.dnn.blobFromImage(canvas, 1 / 128, (size, size), (127.5, 127.5, 127.5), swapRB=True)
+        blob = cv2.dnn.blobFromImage(canvas, 1 / 128, (det_size, det_size), (127.5, 127.5, 127.5), swapRB=True)
         outputs = self.detector.run(None, {self.detector.get_inputs()[0].name: blob})
         boxes, scores, points = [], [], []
         scale = new_h / image.shape[0]
@@ -183,11 +244,13 @@ class Vision:
             distance = outputs[level + 3].reshape(-1, 4) * stride
             keypoints = outputs[level + 6].reshape(-1, 10) * stride
             centers = (
-                np.stack(np.mgrid[: size // stride, : size // stride][::-1], axis=-1).astype(np.float32).reshape(-1, 2)
+                np.stack(np.mgrid[: det_size // stride, : det_size // stride][::-1], axis=-1)
+                .astype(np.float32)
+                .reshape(-1, 2)
                 * stride
             )
             centers = np.repeat(centers, 2, axis=0)
-            keep = np.where(score >= 0.6)[0]
+            keep = np.where(score >= score_threshold)[0]
             if not len(keep):
                 continue
             center = centers[keep]
@@ -221,9 +284,211 @@ class Vision:
             area_r = np.prod(boxes[remaining, 2:] - boxes[remaining, :2] + 1, axis=1)
             order = remaining[overlap / (area_i + area_r - overlap) <= 0.4]
         return [
-            (np.array([boxes[i, 0], boxes[i, 1], boxes[i, 2] - boxes[i, 0], boxes[i, 3] - boxes[i, 1]]), points[i])
+            (
+                np.array([boxes[i, 0], boxes[i, 1], boxes[i, 2] - boxes[i, 0], boxes[i, 3] - boxes[i, 1]]),
+                points[i],
+                float(scores[i]),
+            )
             for i in chosen
         ]
+
+    def _detect(self, image):
+        return [(box, pts) for box, pts, _ in self._detect_with_scores(image)]
+
+    def _run_batched_or_loop(self, session, tensor: np.ndarray) -> np.ndarray:
+        input_name = session.get_inputs()[0].name
+        if tensor.shape[0] == 1:
+            return np.asarray(session.run(None, {input_name: tensor})[0])
+        try:
+            return np.asarray(session.run(None, {input_name: tensor})[0])
+        except Exception:
+            return np.concatenate(
+                [session.run(None, {input_name: tensor[i : i + 1]})[0] for i in range(len(tensor))], axis=0
+            )
+
+    def _liveness_batch(self, image: np.ndarray, boxes: list[np.ndarray], *, crowd: bool) -> list[float]:
+        if not boxes:
+            return []
+        models_and_scales = [(self.pad[0], 2.7)] if crowd else list(zip(self.pad, (2.7, 4.0), strict=True))
+        probs = np.zeros((len(boxes), 3), dtype=np.float64)
+        for model, scale in models_and_scales:
+            crops = np.ascontiguousarray(
+                np.stack([context_crop(image, box, scale) for box in boxes], axis=0), dtype=np.float32
+            )
+            out = self._run_batched_or_loop(model, crops)
+            if (
+                out.shape != (len(boxes), 3)
+                or not np.isfinite(out).all()
+                or np.any(out < 0)
+                or np.any(out > 1)
+                or np.any(np.abs(out.sum(axis=1) - 1) > 0.01)
+            ):
+                raise AppError("liveness_unavailable", "Chưa xác minh được khuôn mặt thật.", 503)
+            probs += out / len(models_and_scales)
+        return [float(row[1]) if int(np.argmax(row)) == 1 else 0.0 for row in probs]
+
+    def _embeddings_from_aligned(self, aligned_faces: list[np.ndarray]) -> list[np.ndarray]:
+        if not aligned_faces:
+            return []
+        blobs = cv2.dnn.blobFromImages(aligned_faces, 1 / 127.5, (112, 112), (127.5, 127.5, 127.5), swapRB=True)
+        raw_vecs = self._run_batched_or_loop(self.recognizer, np.ascontiguousarray(blobs, dtype=np.float32))
+        raw_vecs = raw_vecs.reshape(len(aligned_faces), -1)
+        if raw_vecs.shape != (len(aligned_faces), 512) or not np.isfinite(raw_vecs).all():
+            raise AppError("model_output", "Bộ nhận diện chưa sẵn sàng.", 503)
+        norms = np.linalg.norm(raw_vecs, axis=1, keepdims=True)
+        if np.any(norms < 1e-8):
+            raise AppError("model_output", "Bộ nhận diện chưa sẵn sàng.", 503)
+        return [row for row in (raw_vecs / norms).astype(np.float32)]
+
+    def analyze_faces(
+        self,
+        raw: bytes,
+        *,
+        mode: str = "multi",
+        max_faces: int | None = None,
+        liveness: bool = True,
+        liveness_mode: str | None = None,
+    ) -> BatchAnalysis:
+        """Analyze nearest face (mode='nearest') or up to N closest faces in one batched pass (mode='multi')."""
+        if not self.ready:
+            raise AppError("models_unavailable", "Bộ nhận diện chưa sẵn sàng.", 503)
+        if not self._lock.acquire(timeout=0.15):
+            raise AppError("busy", "Trạm đang xử lý. Vui lòng giữ mặt trong khung hình.", 429)
+        stages: dict[str, float] = {}
+
+        def timed(name, operation):
+            start = perf_counter()
+            result = operation()
+            stages[name] = round((perf_counter() - start) * 1000, 2)
+            return result
+
+        try:
+            image = timed("decode", lambda: decode_fast(raw, self.settings.max_image_pixels))
+            height, width = image.shape[:2]
+            det_size = self.settings.multi_detector_size if mode == "multi" else self.settings.detector_size
+            detected = timed("detect", lambda: self._detect_with_scores(image, size=det_size))
+            if not detected:
+                return BatchAnalysis(image, (), stages, total_detected=0)
+
+            ranked = sorted(
+                detected,
+                key=lambda item: face_proximity_score(item[0], item[1], width, height),
+                reverse=True,
+            )
+            limit = 1 if mode == "nearest" else max(1, max_faces or self.settings.max_identify_faces)
+            selected = ranked[:limit]
+            ignored = ranked[limit:]
+
+            results: list[AnalyzedFace | None] = [None] * len(selected)
+            quality_passed: list[tuple[int, np.ndarray, np.ndarray | None, tuple[int, int, int, int], dict]] = []
+
+            def run_quality():
+                for idx, (box, landmarks, _score) in enumerate(selected):
+                    loc = _box_location(image, box)
+                    top, right, bottom, left = loc
+                    roi = image[top:bottom, left:right]
+                    if roi.size == 0:
+                        results[idx] = AnalyzedFace(loc, status="quality_failed", issue="face_too_small")
+                        continue
+                    try:
+                        quality = check_quality(roi, self.settings)
+                    except AppError as error:
+                        results[idx] = AnalyzedFace(loc, status="quality_failed", issue=error.code)
+                        continue
+                    quality_passed.append((idx, box, landmarks, loc, quality))
+
+            timed("quality", run_quality)
+
+            live_items: list[tuple[int, np.ndarray, np.ndarray | None, tuple[int, int, int, int], dict, float | None]] = []
+            if quality_passed:
+                effective_liveness_mode = liveness_mode or self.settings.liveness_mode
+                crowd = len(ranked) >= 2 and effective_liveness_mode == "crowd_balanced"
+                pad_threshold = (
+                    max(0.55, self.settings.liveness_threshold - 0.12)
+                    if crowd
+                    else self.settings.liveness_threshold
+                )
+                if liveness:
+                    scores = timed(
+                        "pad",
+                        lambda: self._liveness_batch(image, [item[1] for item in quality_passed], crowd=crowd),
+                    )
+                    for (idx, box, landmarks, loc, quality), pad_score in zip(quality_passed, scores, strict=True):
+                        if pad_score < pad_threshold:
+                            results[idx] = AnalyzedFace(
+                                loc,
+                                status="spoof",
+                                issue="spoof_detected",
+                                liveness_score=pad_score,
+                                quality=quality,
+                            )
+                        else:
+                            live_items.append((idx, box, landmarks, loc, quality, pad_score))
+                else:
+                    for idx, box, landmarks, loc, quality in quality_passed:
+                        live_items.append((idx, box, landmarks, loc, quality, None))
+
+            if live_items:
+                if self.settings.engine == "dlib":
+                    embeddings = timed(
+                        "embedding",
+                        lambda: [self._embedding(image, e[1], e[2]) for e in live_items],
+                    )
+                    for (idx, _box, _lm, loc, quality, pad_score), vector in zip(live_items, embeddings, strict=True):
+                        results[idx] = AnalyzedFace(
+                            loc, embedding=vector, status="ready", liveness_score=pad_score, quality=quality
+                        )
+                else:
+                    aligned_entries: list[
+                        tuple[int, tuple[int, int, int, int], dict, float | None, np.ndarray]
+                    ] = []
+                    for idx, _box, landmarks, loc, quality, pad_score in live_items:
+                        if landmarks is None:
+                            results[idx] = AnalyzedFace(
+                                loc,
+                                status="quality_failed",
+                                issue="face_alignment",
+                                liveness_score=pad_score,
+                                quality=quality,
+                            )
+                            continue
+                        try:
+                            aligned = align(image, landmarks)
+                        except AppError as error:
+                            results[idx] = AnalyzedFace(
+                                loc,
+                                status="quality_failed",
+                                issue=error.code,
+                                liveness_score=pad_score,
+                                quality=quality,
+                            )
+                            continue
+                        aligned_entries.append((idx, loc, quality, pad_score, aligned))
+
+                    if aligned_entries:
+                        embeddings = timed(
+                            "embedding",
+                            lambda: self._embeddings_from_aligned([entry[4] for entry in aligned_entries]),
+                        )
+                        for (idx, loc, quality, pad_score, _aligned), vector in zip(
+                            aligned_entries, embeddings, strict=True
+                        ):
+                            results[idx] = AnalyzedFace(
+                                loc,
+                                embedding=vector,
+                                status="ready",
+                                liveness_score=pad_score,
+                                quality=quality,
+                            )
+
+            final_faces: list[AnalyzedFace] = [item for item in results if item is not None]
+            for box, _lm, _score in ignored:
+                final_faces.append(AnalyzedFace(_box_location(image, box), status="ignored", issue="background_face"))
+
+            return BatchAnalysis(image, tuple(final_faces), stages, total_detected=len(ranked))
+        finally:
+            self._lock.release()
+            logger.info("vision_batch_completed | mode=%s | stages_ms=%s", mode, stages)
 
     def _embedding(self, image, box, landmarks):
         if self.settings.engine == "dlib":

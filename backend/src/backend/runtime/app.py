@@ -21,6 +21,9 @@ from .quality import quality_policy
 from .service import AttendanceApplication, PersonalSession
 from .schemas import (
     AttendanceRecords,
+    BatchIdentifyResponse,
+    BatchPunchRequest,
+    BatchPunchResponse,
     EmployeeAttendance,
     EmployeeCreated,
     IdentifyResponse,
@@ -288,6 +291,14 @@ def create_app(settings: Settings | None = None, *, vision=None, store=None, pho
     ):
         return current.identify(read_images([image])[0][1], user)
 
+    @application.post("/api/identify/batch", response_model=BatchIdentifyResponse)
+    def identify_batch(
+        current: Annotated[AttendanceApplication, Depends(core)],
+        user: Annotated[str, Depends(role)],
+        image: Annotated[UploadFile, File()],
+    ):
+        return current.identify_batch(read_images([image])[0][1], user)
+
     @application.get("/api/me", response_model=PersonalSessionProfile)
     def personal_profile(
         current: Annotated[AttendanceApplication, Depends(core)],
@@ -320,6 +331,18 @@ def create_app(settings: Settings | None = None, *, vision=None, store=None, pho
         active: Annotated[PersonalSession, Depends(personal_session)],
     ):
         return current.personal_punch(active, str(payload.request_id), payload.action)
+
+    @application.post("/api/me/punch/batch", response_model=BatchPunchResponse)
+    def personal_punch_batch(
+        payload: BatchPunchRequest,
+        current: Annotated[AttendanceApplication, Depends(core)],
+        user: Annotated[str, Depends(role)],
+    ):
+        return current.personal_punch_batch(
+            [dict(session_token=item.session_token, request_id=str(item.request_id)) for item in payload.items],
+            payload.action,
+            user,
+        )
 
     @application.get(
         "/api/me/punch-requests/{request_id}",

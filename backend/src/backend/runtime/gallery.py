@@ -17,6 +17,8 @@ class Snapshot:
     matrix: np.ndarray
     identities: tuple[str, ...]
     refreshed_at: float
+    person_ids: tuple[str, ...] = ()
+    template_person_idx: np.ndarray | None = None
 
 
 class Gallery:
@@ -29,6 +31,8 @@ class Gallery:
         with self._refresh_lock:
             records = self.store.list_employees()
             matrix, identities, employees = [], [], []
+            person_ids, template_person_idx = [], []
+            person_map: dict[str, int] = {}
             for employee in records:
                 templates = templates_for(employee, self.vision.model_id)
                 # Preserve only internal scheduling/public metadata in the snapshot's employee list (never biometric vectors).
@@ -40,6 +44,14 @@ class Gallery:
                         "created_at": employee.get("created_at"),
                     }
                 )
+                if not templates:
+                    continue
+                emp_id = employee["employee_id"]
+                p_idx = person_map.get(emp_id)
+                if p_idx is None:
+                    p_idx = len(person_ids)
+                    person_map[emp_id] = p_idx
+                    person_ids.append(emp_id)
                 for template in templates:
                     vector = np.asarray(template, dtype=np.float32)
                     if vector.shape != (self.vision.dimensions,) or not np.isfinite(vector).all():
@@ -52,10 +64,20 @@ class Gallery:
                             raise AppError("invalid_gallery", "Hồ sơ khuôn mặt không hợp lệ.", 503)
                         vector = vector / norm
                     matrix.append(vector)
-                    identities.append(employee["employee_id"])
+                    identities.append(emp_id)
+                    template_person_idx.append(p_idx)
             values = np.ascontiguousarray(matrix, dtype=np.float32).reshape(-1, self.vision.dimensions)
             values.flags.writeable = False
-            self._snapshot = Snapshot(tuple(employees), values, tuple(identities), monotonic())
+            idx_arr = np.asarray(template_person_idx, dtype=np.int32)
+            idx_arr.flags.writeable = False
+            self._snapshot = Snapshot(
+                tuple(employees),
+                values,
+                tuple(identities),
+                monotonic(),
+                tuple(person_ids),
+                idx_arr,
+            )
 
     def snapshot(self) -> Snapshot:
         value = self._snapshot
@@ -91,6 +113,50 @@ class Gallery:
         if len(ranked) > 1 and best - ranked[1][1] < advantage:
             accepted = False
         return (employee_id if accepted else None), (-best if legacy else 1 - best)
+
+    def match_batch(
+        self,
+        embeddings: list[np.ndarray] | np.ndarray,
+        *,
+        threshold: float,
+        margin: float,
+    ) -> list[tuple[str | None, float | None]]:
+        """Vectorized 1:N matching for multiple simultaneous faces in a single BLAS matmul."""
+        snapshot = self.snapshot()
+        if len(embeddings) == 0:
+            return []
+        batch = np.asarray(embeddings, dtype=np.float32)
+        if batch.ndim == 1:
+            batch = batch.reshape(1, -1)
+        count = batch.shape[0]
+        if batch.shape[1] != self.vision.dimensions or not np.isfinite(batch).all():
+            raise AppError("model_output", "Bộ nhận diện trả dữ liệu không hợp lệ.", 503)
+        if not len(snapshot.person_ids) or snapshot.template_person_idx is None:
+            return [(None, None) for _ in range(count)]
+
+        legacy = self.vision.model_id == LEGACY_MODEL_ID
+        if legacy:
+            return [self.match(batch[idx], threshold=threshold, margin=margin) for idx in range(count)]
+
+        norms = np.maximum(np.linalg.norm(batch, axis=1, keepdims=True), 1e-8)
+        normed = batch / norms
+        sim_matrix = snapshot.matrix @ normed.T
+        num_people = len(snapshot.person_ids)
+        person_scores = np.full((num_people, count), -np.inf, dtype=np.float32)
+        np.maximum.at(person_scores, snapshot.template_person_idx, sim_matrix)
+
+        results: list[tuple[str | None, float | None]] = []
+        for idx in range(count):
+            col = person_scores[:, idx]
+            best_idx = int(np.argmax(col))
+            best = float(np.clip(col[best_idx], -1.0, 1.0))
+            if num_people > 1:
+                second = float(np.clip(np.partition(col, -2)[-2], -1.0, 1.0))
+            else:
+                second = -1.0
+            accepted = best >= threshold and (num_people == 1 or (best - second) >= margin)
+            results.append((snapshot.person_ids[best_idx] if accepted else None, 1.0 - best))
+        return results
 
     def employees_with_attendance(self, rows: list[dict]):
         by_person = {row["employee_id"]: row for row in rows}

@@ -147,6 +147,7 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
     const fourAgoWeekdays = fourAgoDays.filter(d => dayOfWeek(d) >= 1 && dayOfWeek(d) <= 5)
     const fourAgoExpectedUnrecorded = fourAgoDays.filter(d => dayOfWeek(d) !== 0).length - 1
 
+    let allowIdentify = false
     let checkedOutToday = false
     let activeToken = 'tok-emp-001'
     let forceSummary404 = false
@@ -382,31 +383,47 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
       return route.fulfill({ status: 403, json: { code: 'admin_required', detail: 'Forbidden' } })
     })
 
-    await page.route('**/api/identify', route =>
-      route.fulfill({
+    await page.route('**/api/identify/batch', route => {
+      if (!allowIdentify) {
+        return route.fulfill({
+          json: { mode: 'multi', status: 'no_face', total_detected: 0, faces: [], identified: [] },
+        })
+      }
+      const emp = {
+        employee_id: 'EMP001',
+        name: 'Nguyễn Thị Minh Anh',
+        is_arrive: true,
+        arrived_at: `${today}T01:30:00Z`,
+        departed_at: checkedOutToday ? `${today}T10:30:00Z` : null,
+        requires_reenrollment: false,
+      }
+      return route.fulfill({
         json: {
+          mode: 'multi',
           status: 'identified',
+          total_detected: 1,
           faces: [
             {
               employee_id: 'EMP001',
               name: 'Nguyễn Thị Minh Anh',
               distance: 0.21,
               location: { top: 60, left: 60, right: 200, bottom: 200 },
+              status: 'identified',
+              issue: null,
             },
           ],
-          employee: {
-            employee_id: 'EMP001',
-            name: 'Nguyễn Thị Minh Anh',
-            is_arrive: true,
-            arrived_at: `${today}T01:30:00Z`,
-            departed_at: checkedOutToday ? `${today}T10:30:00Z` : null,
-            requires_reenrollment: false,
-          },
-          session_token: activeToken,
-          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          identified: [
+            {
+              employee: emp,
+              session_token: activeToken,
+              expires_at: new Date(Date.now() + 300_000).toISOString(),
+              distance: 0.21,
+              location: { top: 60, left: 60, right: 200, bottom: 200 },
+            },
+          ],
         },
-      }),
-    )
+      })
+    })
 
     await page.route('**/api/me/logout', route => route.fulfill({ json: { status: 'logged_out' } }))
     await page.route('**/api/me/punch-requests/*', route =>
@@ -488,7 +505,7 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
 
     const formatDayVi = iso => iso.split('-').reverse().join('/')
 
-    // 1. Pre-identification state: top logo, vertical portrait left camera, guidance + CTA below, and empty right panel.
+    // 1. Pre-identification state: 24/24 live camera left, empty right face queue with 3 action buttons.
     await mkdir('node_modules/.cache/personal-summary-preview', { recursive: true })
     await page.goto(PREVIEW_URL)
     await page.locator('.identify-detail-empty').waitFor()
@@ -502,25 +519,25 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
       const camera = document.querySelector('.identify-camera')?.getBoundingClientRect()
       const detail = document.querySelector('.identify-detail')?.getBoundingClientRect()
       const frame = document.querySelector('.identify-camera .camera-frame')?.getBoundingClientRect()
-      const btn = document.querySelector('.identify-camera .attendance-button')?.getBoundingClientRect()
+      const viewBtn = document.querySelector('.kiosk-action-view')?.getBoundingClientRect()
       const guide = document.querySelector('.camera-guide')?.getBoundingClientRect()
-      return { camera, detail, frame, btn, guide }
+      return { camera, detail, frame, viewBtn, guide }
     })
-    assert.ok(idleGeometry.camera && idleGeometry.detail && idleGeometry.frame && idleGeometry.btn && idleGeometry.guide)
-    assert.ok(idleGeometry.camera.right <= idleGeometry.detail.left + 1, 'camera column should sit left of workspace on 1440px')
-    assert.ok(idleGeometry.frame.height > idleGeometry.frame.width, 'camera frame should be vertical portrait')
-    assert.ok(idleGeometry.guide.top >= idleGeometry.frame.bottom - 1, 'camera guide should appear below portrait frame')
-    assert.ok(idleGeometry.btn.top >= idleGeometry.guide.bottom - 1, 'Nhận diện AI button should sit below camera guide')
+    assert.ok(idleGeometry.camera && idleGeometry.detail && idleGeometry.frame && idleGeometry.viewBtn && idleGeometry.guide)
+    assert.ok(idleGeometry.camera.right <= idleGeometry.detail.left + 1, 'camera column should sit left of right queue on 1440px')
+    assert.ok(idleGeometry.guide.top >= idleGeometry.frame.bottom - 1, 'camera guide should appear below camera frame')
     await page.screenshot({ path: 'node_modules/.cache/personal-summary-preview/attendance-idle-1440.png', fullPage: true })
     await page.setViewportSize({ width: 390, height: 844 })
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
     await page.screenshot({ path: 'node_modules/.cache/personal-summary-preview/attendance-idle-390.png', fullPage: true })
     await page.setViewportSize({ width: 1440, height: 1000 })
 
-    // 2. Identify employee and verify greeting, 3 action buttons (no fake button), 5-col table, live summary, and zero summary notes.
+    // 2. Identify employee automatically via 24/24 camera, then click 'Xem' to open personal workspace modal.
     const expectedInitialUnits = today !== currentFirst ? firstWorkUnit : 0
     const expectedCurrentSummary = buildSummaryPayload(currentMonth)
-    await page.locator('.attendance-button').click()
+    allowIdentify = true
+    await page.locator('.face-queue-card').first().waitFor({ timeout: 15_000 })
+    await page.locator('.kiosk-action-view').click()
     await page.locator('.personal-summary-card').waitFor()
     await page.locator('.personal-metric-value').first().waitFor()
     await page.getByText(`${formatUnitsVi(expectedInitialUnits)} công`, { exact: true }).waitFor()
@@ -669,7 +686,7 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
     const first480 = today !== currentFirst && firstDow !== 0 ? firstWorkUnit * 480 : 0
     const today480AfterPunch = currentDow === 0 ? 0 : Math.max(0, (currentDow === 6 ? 240 : 480) - 30)
     const expectedUnitsAfterPunch = Math.round(((first480 + today480AfterPunch) * 10_000) / 480) / 10_000
-    await page.getByRole('button', { name: 'Chấm công ra', exact: true }).click()
+    await page.locator('.personal-action-bar').getByRole('button', { name: 'Chấm công ra', exact: true }).click()
     await page.getByText(`${formatUnitsVi(expectedUnitsAfterPunch)} công`, { exact: true }).waitFor()
     assert.deepEqual(await page.locator('.personal-metric-value').allInnerTexts(), [
       `${formatUnitsVi(expectedUnitsAfterPunch)} công`,
@@ -746,12 +763,6 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
       }
       if (width <= 390) {
         assert.ok(tileMetrics[0].top < tileMetrics[1].top && tileMetrics[1].top < tileMetrics[2].top, `tiles should stack vertically at ${width}px`)
-        const stacked = await page.evaluate(() => {
-          const cam = document.querySelector('.identify-camera')?.getBoundingClientRect()
-          const detail = document.querySelector('.identify-detail')?.getBoundingClientRect()
-          return { cam, detail }
-        })
-        assert.ok(stacked.cam && stacked.detail && stacked.detail.bottom <= stacked.cam.top + 1, 'session detail should appear above camera on mobile')
       }
       if (width === 1440 || width <= 390) {
         const order = await page.evaluate(() => {
@@ -771,19 +782,20 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
       })
     }
 
-    // 9. Explicit Thoát button clears personal summary from DOM.
+    // 9. Explicit Thoát button closes personal summary modal cleanly.
     await page.setViewportSize({ width: 1440, height: 1000 })
-    await page.getByRole('button', { name: 'Thoát', exact: true }).click()
-    await page.locator('.identify-detail-empty').waitFor()
+    await page.locator('.personal-detail-modal').getByRole('button', { name: 'Thoát', exact: true }).click()
+    await page.locator('.personal-detail-modal #personal-name').waitFor({ state: 'hidden' })
     assert.equal(await page.locator('.personal-summary-card').count(), 0)
 
     // 10. 401 personal_session_expired clears session cleanly.
     activeToken = 'tok-emp-002'
     forceExpiredSession = true
-    await page.locator('.attendance-button').click()
+    await page.locator('.face-queue-clear-btn').click()
+    await page.locator('.face-queue-card').first().waitFor({ timeout: 15_000 })
+    await page.locator('.kiosk-action-view').click()
     await page.getByText('Phiên cá nhân đã kết thúc', { exact: true }).waitFor()
     await page.getByText('Phiên nhận diện đã hết hạn. Vui lòng quét khuôn mặt lại.', { exact: true }).waitFor()
-    await page.locator('.identify-detail-empty').waitFor()
     assert.equal(await page.locator('.personal-summary-card').count(), 0)
 
     assert.deepEqual(forbiddenEndpoints, [])
@@ -804,26 +816,40 @@ test('anti-spoofing stops identification cleanly and top admin header + mobile d
     const pageErrors = []
     page.on('pageerror', error => pageErrors.push(error.message))
 
-    // 1. Anti-spoofing blocks login, keeps camera active until Dừng nhận diện, then releases media tracks.
+    // 1. Anti-spoofing blocks login on 24/24 camera, keeps camera active until Tạm dừng, then releases media tracks.
     await page.route('**/api/session', route => route.fulfill({ json: { role: 'kiosk', authentication_required: false } }))
     await page.route('**/api/identify/status', route =>
-      route.fulfill({ json: { has_employees: true, has_compatible_employees: true } }),
+      route.fulfill({ json: { has_employees: true, has_compatible_employees: true, recognition_mode: 'multi', max_identify_faces: 4 } }),
     )
-    await page.route('**/api/identify', route =>
+    await page.route('**/api/identify/batch', route =>
       route.fulfill({
-        status: 403,
-        json: { code: 'spoof_detected', detail: 'Phát hiện ảnh hoặc màn hình.' },
+        json: {
+          mode: 'multi',
+          status: 'spoof_detected',
+          total_detected: 1,
+          faces: [
+            {
+              employee_id: null,
+              name: 'Nghi ảnh hoặc màn hình',
+              distance: null,
+              location: { top: 60, left: 60, right: 200, bottom: 200 },
+              status: 'spoof',
+              issue: 'spoof_detected',
+            },
+          ],
+          identified: [],
+        },
       }),
     )
 
     await page.goto(PREVIEW_URL)
-    await page.locator('.attendance-button').click()
-    await page.locator('.spoof-warning').getByText('Phát hiện ảnh hoặc màn hình', { exact: true }).waitFor()
+    await page.locator('.spoof-warning').getByText('Phát hiện ảnh hoặc màn hình', { exact: true }).waitFor({ timeout: 15_000 })
     assert.equal(await page.locator('.personal-summary-card').count(), 0)
+    assert.equal(await page.locator('.face-queue-card').count(), 0)
     assert.equal(await page.locator('video').evaluate(video => Boolean(video.srcObject)), true)
 
-    await page.getByRole('button', { name: 'Dừng nhận diện', exact: true }).click()
-    await page.locator('.attendance-button').waitFor()
+    await page.getByRole('button', { name: 'Tạm dừng', exact: true }).click()
+    await page.getByRole('button', { name: 'Bật camera', exact: true }).waitFor()
     assert.equal(await page.locator('video').evaluate(video => video.srcObject), null)
 
     // 2. Admin header navigation, SkipToContent focus target, and mobile drawer Escape behavior.
@@ -925,16 +951,31 @@ test('opens directly into kiosk view without login, enforces small admin auth fl
       }
       return route.fulfill({ json: { start: today, end: today, truncated: false, records: [] } })
     })
-    await page.route('**/api/identify', route =>
+    await page.route('**/api/identify/batch', route =>
       route.fulfill({
         json: {
+          mode: 'multi',
           status: 'identified',
+          total_detected: 1,
           faces: [
-            { employee_id: 'EMP001', name: 'Nguyễn Thị Minh Anh', distance: 0.19, location: { top: 60, left: 60, right: 200, bottom: 200 } },
+            {
+              employee_id: 'EMP001',
+              name: 'Nguyễn Thị Minh Anh',
+              distance: 0.19,
+              location: { top: 60, left: 60, right: 200, bottom: 200 },
+              status: 'identified',
+              issue: null,
+            },
           ],
-          employee: { employee_id: 'EMP001', name: 'Nguyễn Thị Minh Anh', is_arrive: false, arrived_at: null, departed_at: null, requires_reenrollment: false },
-          session_token: 'tok-kiosk-after-logout',
-          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          identified: [
+            {
+              employee: { employee_id: 'EMP001', name: 'Nguyễn Thị Minh Anh', is_arrive: false, arrived_at: null, departed_at: null, requires_reenrollment: false },
+              session_token: 'tok-kiosk-after-logout',
+              expires_at: new Date(Date.now() + 300_000).toISOString(),
+              distance: 0.19,
+              location: { top: 60, left: 60, right: 200, bottom: 200 },
+            },
+          ],
         },
       }),
     )
@@ -981,7 +1022,7 @@ test('opens directly into kiosk view without login, enforces small admin auth fl
     await page.goto(PREVIEW_URL)
     await page.getByRole('heading', { name: 'Chấm công', exact: true, level: 1 }).waitFor()
     await page.locator('.identify-camera .camera-frame').waitFor()
-    await page.locator('.attendance-button').getByText('Nhận diện AI', { exact: true }).waitFor()
+    await page.locator('.kiosk-action-in').waitFor()
     assert.equal(await page.locator('.session-gate').count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Mở menu', exact: true }).count(), 0)
     assert.equal(await page.locator('.app-header nav.cds--header__nav').count(), 0)
@@ -1004,7 +1045,7 @@ test('opens directly into kiosk view without login, enforces small admin auth fl
     // Step B: Keyboard access to small admin button, Escape closes + restores focus, wrong key shows error & keeps kiosk mode.
     await page.setViewportSize({ width: 1440, height: 1000 })
     await page.goto(PREVIEW_URL)
-    await page.locator('.attendance-button').waitFor()
+    await page.locator('.kiosk-action-in').waitFor()
     await page.keyboard.press('Tab')
     assert.equal(await page.locator(':focus').innerText(), 'Đến nội dung chính')
     await page.keyboard.press('Tab')
@@ -1083,11 +1124,12 @@ test('opens directly into kiosk view without login, enforces small admin auth fl
     assert.equal(await page.evaluate(() => sessionStorage.getItem('attendly.access-key')), null)
 
     const employeeCallsBeforeKioskIdentify = employeeAuthCalls.length
-    await page.locator('.attendance-button').click()
+    await page.locator('.face-queue-card').first().waitFor({ timeout: 15_000 })
+    await page.locator('.kiosk-action-view').click()
     await page.locator('#personal-name').waitFor()
     assert.equal(await page.locator('#personal-name').innerText(), 'Xin chào, Nguyễn Thị Minh Anh')
-    await page.getByRole('button', { name: 'Thoát', exact: true }).click()
-    await page.locator('.identify-detail-empty').waitFor()
+    await page.locator('.personal-detail-modal').getByRole('button', { name: 'Thoát', exact: true }).click()
+    await page.locator('.personal-detail-modal #personal-name').waitFor({ state: 'hidden' })
 
     assert.equal(employeeAuthCalls.length, employeeCallsBeforeKioskIdentify)
     assert.deepEqual(employeeForbiddenCalls, [])

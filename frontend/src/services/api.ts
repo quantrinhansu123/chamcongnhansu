@@ -1,5 +1,6 @@
 import type {
-  AttendanceRecords, EmployeeAttendance, EmployeeCreated, IdentifyResponse, IdentifyStatus,
+  AttendanceRecords, BatchIdentifyResponse, BatchPunchItemPayload, BatchPunchResponse,
+  EmployeeAttendance, EmployeeCreated, IdentifyResponse, IdentifyStatus,
   PersonalMonthlySummaryResponse, PersonalSessionProfile, PunchAction, RecognitionResponse, RequestStatus, Session,
 } from '../types/face'
 import type { EnrollmentValidation, PoseId, QualityPolicy } from '../enrollment/types'
@@ -78,6 +79,24 @@ export function identifyFace(image: Blob, signal?: AbortSignal): Promise<Identif
   body.append('image', image, 'camera-frame.jpg')
   return request<IdentifyResponse>('/api/identify', { method: 'POST', body, signal })
 }
+
+export function identifyFacesBatch(image: Blob, signal?: AbortSignal): Promise<BatchIdentifyResponse> {
+  const body = new FormData()
+  body.append('image', image, 'camera-frame.jpg')
+  return request<BatchIdentifyResponse>('/api/identify/batch', { method: 'POST', body, signal }, 20_000)
+}
+
+export const submitBatchPunch = (
+  action: PunchAction,
+  items: BatchPunchItemPayload[],
+  signal?: AbortSignal,
+): Promise<BatchPunchResponse> =>
+  request<BatchPunchResponse>('/api/me/punch/batch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, items }),
+    signal,
+  }, 20_000)
 
 export const getPersonalProfile = (token: string, signal?: AbortSignal) =>
   request<PersonalSessionProfile>('/api/me', { headers: personalHeaders(token), signal })

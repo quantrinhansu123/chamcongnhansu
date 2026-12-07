@@ -45,6 +45,10 @@ class Settings:
     min_brightness: float = 45.0
     max_brightness: float = 220.0
     detector_size: int = 320
+    multi_detector_size: int = 640
+    recognition_mode: str = "multi"
+    max_identify_faces: int = 4
+    liveness_mode: str = "crowd_balanced"
     cpu_threads: int = 1
     max_upload_bytes: int = 5 * 1024 * 1024
     max_image_pixels: int = 12_000_000
@@ -88,6 +92,14 @@ class Settings:
                 raise ValueError(f"{name} must be between 0 and 1")
         if self.detector_size < 160 or self.detector_size > 1280 or self.detector_size % 32:
             raise ValueError("FACE_DETECTOR_SIZE must be 160..1280, divisible by 32")
+        if self.multi_detector_size < 160 or self.multi_detector_size > 1280 or self.multi_detector_size % 32:
+            raise ValueError("FACE_MULTI_DETECTOR_SIZE must be 160..1280, divisible by 32")
+        if self.recognition_mode not in {"multi", "nearest"}:
+            raise ValueError("FACE_RECOGNITION_MODE must be multi or nearest")
+        if not 1 <= self.max_identify_faces <= 15:
+            raise ValueError("FACE_MAX_IDENTIFY_FACES must be between 1 and 15")
+        if self.liveness_mode not in {"crowd_balanced", "strict"}:
+            raise ValueError("FACE_LIVENESS_MODE must be crowd_balanced or strict")
         if not 1 <= self.cpu_threads <= 16 or self.min_face_pixels < 24 or self.min_sharpness < 0:
             raise ValueError("Invalid vision limits")
         if not 0 <= self.min_brightness < self.max_brightness <= 255:
@@ -159,6 +171,10 @@ class Settings:
             min_brightness=value("FACE_MIN_BRIGHTNESS", d.min_brightness, float),
             max_brightness=value("FACE_MAX_BRIGHTNESS", d.max_brightness, float),
             detector_size=value("FACE_DETECTOR_SIZE", d.detector_size, int),
+            multi_detector_size=value("FACE_MULTI_DETECTOR_SIZE", d.multi_detector_size, int),
+            recognition_mode=value("FACE_RECOGNITION_MODE", d.recognition_mode).strip().lower(),
+            max_identify_faces=value("FACE_MAX_IDENTIFY_FACES", d.max_identify_faces, int),
+            liveness_mode=value("FACE_LIVENESS_MODE", d.liveness_mode).strip().lower(),
             cpu_threads=value("FACE_CPU_THREADS", d.cpu_threads, int),
             max_upload_bytes=value("FACE_MAX_UPLOAD_BYTES", d.max_upload_bytes, int),
             max_image_pixels=value("FACE_MAX_IMAGE_PIXELS", d.max_image_pixels, int),

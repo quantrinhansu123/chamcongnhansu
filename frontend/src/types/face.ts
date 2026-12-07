@@ -32,9 +32,82 @@ export interface AttendanceRecords {
   records: AttendanceRecord[]
 }
 
+export type RecognitionMode = 'multi' | 'nearest'
+
 export interface IdentifyStatus {
   has_employees: boolean
   has_compatible_employees: boolean
+  recognition_mode?: RecognitionMode
+  max_identify_faces?: number
+}
+
+export type BatchFaceStatus = 'identified' | 'unmatched' | 'spoof' | 'quality_failed' | 'ignored'
+
+export interface BatchRecognizedFace {
+  employee_id: string | null
+  name: string
+  distance: number | null
+  location: FaceLocation
+  status: BatchFaceStatus
+  issue?: string | null
+}
+
+export interface IdentifiedPerson {
+  employee: EmployeeAttendance
+  session_token: string
+  expires_at: string
+  distance: number
+  location: FaceLocation
+}
+
+export interface BatchIdentifyResponse {
+  mode: RecognitionMode
+  status: 'identified' | 'unmatched' | 'spoof_detected' | 'no_face'
+  faces: BatchRecognizedFace[]
+  identified: IdentifiedPerson[]
+  total_detected: number
+}
+
+export interface BatchPunchItemPayload {
+  session_token: string
+  request_id: string
+}
+
+export interface BatchPunchItemResult {
+  employee_id: string | null
+  name: string | null
+  request_id: string
+  status: 'confirmed' | 'skipped' | 'failed'
+  action: PunchAction | null
+  replayed: boolean
+  attendance: EmployeeAttendance | null
+  code: string | null
+  detail: string | null
+}
+
+export interface BatchPunchResponse {
+  action: PunchAction
+  results: BatchPunchItemResult[]
+  succeeded_count: number
+  skipped_count: number
+  failed_count: number
+}
+
+export interface RecognizedQueueItem {
+  employeeId: string
+  employee: EmployeeAttendance
+  sessionToken: string
+  expiresAt: string
+  thumbnail: string | null
+  distance: number
+  detectedAt: number
+  checked: boolean
+  lastPunch?: {
+    status: 'confirmed' | 'skipped' | 'failed'
+    action: PunchAction
+    message: string
+    at: number
+  }
 }
 
 export interface IdentifyResponse {

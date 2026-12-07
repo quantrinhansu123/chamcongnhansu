@@ -109,3 +109,12 @@ fonts.$font-families: map.set(fonts.$font-families, 'sans', ('Inter', 'Segoe UI'
 .personal-metric-label { @include type.type-style('label-01'); font-weight: 600; }
 .personal-metric-value { @include type.type-style('heading-04'); font-weight: 600; }
 .personal-metric-unit { @include type.type-style('label-01'); }
+
+.face-queue-title-row h2 { @include type.type-style('heading-03'); font-weight: 600; }
+.face-queue-count { @include type.type-style('label-01'); font-weight: 600; }
+.face-queue-subtitle, .face-queue-action-hint { @include type.type-style('label-01'); }
+.face-queue-empty h3 { @include type.type-style('heading-02'); font-weight: 600; }
+.face-queue-empty p { @include type.type-style('body-01'); }
+.face-queue-name { @include type.type-style('body-compact-01'); font-weight: 600; }
+.face-queue-meta, .face-queue-feedback { @include type.type-style('label-01'); }
+.face-queue-feedback { font-weight: 600; }

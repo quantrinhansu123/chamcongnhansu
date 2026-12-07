@@ -19,7 +19,18 @@ from backend.runtime.errors import AppError
 from backend.runtime.gallery import Gallery
 from backend.runtime.settings import Settings
 from backend.runtime.store import replace_profile
-from backend.runtime.vision import Analysis, Face, Vision, align, context_crop, decode
+from backend.runtime.vision import (
+    Analysis,
+    AnalyzedFace,
+    BatchAnalysis,
+    Face,
+    Vision,
+    align,
+    context_crop,
+    decode,
+    decode_fast,
+    face_proximity_score,
+)
 
 
 class FakeVision:
@@ -413,7 +424,12 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/session").json()["role"], "kiosk")
         self.assertEqual(
             self.client.get("/api/identify/status").json(),
-            {"has_employees": False, "has_compatible_employees": False},
+            {
+                "has_employees": False,
+                "has_compatible_employees": False,
+                "recognition_mode": "multi",
+                "max_identify_faces": 4,
+            },
         )
         self.assertEqual(self.enroll().status_code, 403)
         self.assertEqual(self.client.get("/api/employees").status_code, 403)
@@ -432,7 +448,12 @@ class RuntimeTests(unittest.TestCase):
         self.client.headers["Authorization"] = "Bearer " + kiosk
         self.assertEqual(
             self.client.get("/api/identify/status").json(),
-            {"has_employees": True, "has_compatible_employees": True},
+            {
+                "has_employees": True,
+                "has_compatible_employees": True,
+                "recognition_mode": "multi",
+                "max_identify_faces": 4,
+            },
         )
         identified = self.client.post("/api/identify", files={"image": ("frame.jpg", b"fake", "image/jpeg")})
         self.assertEqual(identified.status_code, 200)
@@ -1414,6 +1435,283 @@ class GalleryAndVisionTests(unittest.TestCase):
                 Settings(workday_start=bad_start, workday_end=bad_end)
             with self.assertRaises(ValueError):
                 Settings(saturday_start=bad_start, saturday_end=bad_end)
+
+    def test_recognition_mode_settings_validation(self):
+        defaults = Settings()
+        self.assertEqual(defaults.recognition_mode, "multi")
+        self.assertEqual(defaults.max_identify_faces, 4)
+        self.assertEqual(defaults.liveness_mode, "crowd_balanced")
+        self.assertEqual(defaults.multi_detector_size, 640)
+        self.assertEqual(Settings(recognition_mode="nearest", max_identify_faces=1, liveness_mode="strict").recognition_mode, "nearest")
+        with self.assertRaises(ValueError):
+            Settings(recognition_mode="invalid")
+        with self.assertRaises(ValueError):
+            Settings(max_identify_faces=0)
+        with self.assertRaises(ValueError):
+            Settings(max_identify_faces=16)
+        with self.assertRaises(ValueError):
+            Settings(liveness_mode="off")
+        with self.assertRaises(ValueError):
+            Settings(multi_detector_size=300)
+
+    def test_decode_fast_validates_format_and_dimensions(self):
+        stream = BytesIO()
+        Image.new("RGB", (64, 64), (100, 120, 140)).save(stream, format="JPEG")
+        decoded = decode_fast(stream.getvalue(), 100_000)
+        self.assertEqual(decoded.shape, (64, 64, 3))
+        with self.assertRaises(AppError):
+            decode_fast(b"not-an-image", 100_000)
+        with self.assertRaises(AppError):
+            decode_fast(stream.getvalue(), 1000)
+
+    def test_face_proximity_score_prioritizes_closer_face(self):
+        close_box = np.array([200.0, 100.0, 220.0, 240.0])
+        far_box = np.array([250.0, 140.0, 90.0, 100.0])
+        close_lm = np.array([[260.0, 180.0], [360.0, 180.0], [310.0, 220.0], [275.0, 270.0], [345.0, 270.0]])
+        far_lm = np.array([[275.0, 175.0], [315.0, 175.0], [295.0, 195.0], [280.0, 215.0], [310.0, 215.0]])
+        self.assertGreater(
+            face_proximity_score(close_box, close_lm, 640, 480),
+            face_proximity_score(far_box, far_lm, 640, 480),
+        )
+
+
+class MultiFaceFakeVision(FakeVision):
+    def __init__(self):
+        super().__init__()
+        self.batch_faces: list[AnalyzedFace] = []
+        self.batch_total_detected: int | None = None
+        self.last_mode: str | None = None
+        self.last_max_faces: int | None = None
+        self.last_liveness_mode: str | None = None
+
+    def analyze_faces(self, raw, *, mode="multi", max_faces=4, liveness=True, liveness_mode="crowd_balanced"):
+        self.calls += 1
+        self.last_mode = mode
+        self.last_max_faces = max_faces
+        self.last_liveness_mode = liveness_mode
+        image = np.full((480, 640, 3), self.color, dtype=np.uint8)
+        faces = list(self.batch_faces)
+        if mode == "nearest" and len(faces) > 1:
+            faces = [faces[0]] + [
+                AnalyzedFace(f.location, status="ignored", issue="background_face") for f in faces[1:]
+            ]
+        elif mode == "multi" and len(faces) > max_faces:
+            faces = faces[:max_faces] + [
+                AnalyzedFace(f.location, status="ignored", issue="background_face") for f in faces[max_faces:]
+            ]
+        total = self.batch_total_detected if self.batch_total_detected is not None else len(self.batch_faces)
+        return BatchAnalysis(image, tuple(faces), {"decode": 1.0, "detect": 5.0}, total_detected=total)
+
+
+class MultiFaceAndBatchPunchTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.settings = Settings(
+            data_dir=Path(self.temp.name),
+            recognition_mode="multi",
+            max_identify_faces=4,
+            min_punch_interval_seconds=30,
+        )
+        self.now = datetime(2026, 11, 14, 8, 5, tzinfo=ZoneInfo(self.settings.timezone))
+        self.vision = MultiFaceFakeVision()
+        self.client = self.start(self.settings)
+
+    def start(self, settings):
+        client = TestClient(create_app(settings, vision=self.vision, clock=lambda: self.now))
+        client.__enter__()
+        return client
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        self.temp.cleanup()
+
+    def _unit_vec(self, index: int) -> np.ndarray:
+        vec = np.zeros(512, dtype=np.float32)
+        vec[index] = 1.0
+        return vec
+
+    def _enroll_employee(self, code: str, name: str, vec_index: int):
+        self.vision.vector = self._unit_vec(vec_index)
+        resp = self.client.post(
+            "/api/employees",
+            data={"name": name, "consent": "true", "employee_code": code},
+            files={"image": ("face.jpg", b"fake", "image/jpeg")},
+        )
+        self.assertEqual(resp.status_code, 201, resp.text)
+        return resp.json()
+
+    def test_identify_status_exposes_mode_and_limit(self):
+        self._enroll_employee("NV01", "Trần Văn A", 0)
+        status = self.client.get("/api/identify/status")
+        self.assertEqual(status.status_code, 200)
+        self.assertEqual(
+            status.json(),
+            {
+                "has_employees": True,
+                "has_compatible_employees": True,
+                "recognition_mode": "multi",
+                "max_identify_faces": 4,
+            },
+        )
+
+    def test_batch_identify_multi_isolates_spoof_and_issues_personal_sessions(self):
+        self._enroll_employee("NV01", "Trần Văn A", 0)
+        self._enroll_employee("NV02", "Lê Thị B", 1)
+        self._enroll_employee("NV03", "Phạm Văn C", 2)
+
+        self.vision.batch_faces = [
+            AnalyzedFace((40, 200, 220, 40), embedding=self._unit_vec(0), status="ready"),
+            AnalyzedFace((40, 400, 220, 240), embedding=self._unit_vec(1), status="ready"),
+            AnalyzedFace((50, 580, 210, 420), embedding=None, status="spoof", issue="spoof_detected"),
+            AnalyzedFace((240, 220, 400, 60), embedding=self._unit_vec(2), status="ready"),
+        ]
+        res = self.client.post("/api/identify/batch", files={"image": ("frame.jpg", b"fake", "image/jpeg")})
+        self.assertEqual(res.status_code, 200, res.text)
+        payload = res.json()
+        self.assertEqual(payload["mode"], "multi")
+        self.assertEqual(payload["status"], "identified")
+        self.assertEqual(payload["total_detected"], 4)
+        self.assertEqual([p["employee"]["employee_id"] for p in payload["identified"]], ["NV01", "NV02", "NV03"])
+        self.assertEqual([f["status"] for f in payload["faces"]], ["identified", "identified", "spoof", "identified"])
+
+        # Each issued session token accesses ONLY its own personal profile.
+        for person in payload["identified"]:
+            me = self.client.get("/api/me", headers={"X-Employee-Session": person["session_token"]})
+            self.assertEqual(me.status_code, 200)
+            self.assertEqual(me.json()["employee"]["employee_id"], person["employee"]["employee_id"])
+
+    def test_batch_identify_nearest_mode_only_recognizes_closest_face(self):
+        self._enroll_employee("NV01", "Trần Văn A", 0)
+        self._enroll_employee("NV02", "Lê Thị B", 1)
+        self.client.__exit__(None, None, None)
+        nearest_settings = replace(self.settings, recognition_mode="nearest")
+        self.client = self.start(nearest_settings)
+
+        self.vision.batch_faces = [
+            AnalyzedFace((30, 260, 280, 40), embedding=self._unit_vec(0), status="ready"),
+            AnalyzedFace((80, 520, 200, 400), embedding=self._unit_vec(1), status="ready"),
+        ]
+        res = self.client.post("/api/identify/batch", files={"image": ("frame.jpg", b"fake", "image/jpeg")})
+        self.assertEqual(res.status_code, 200, res.text)
+        payload = res.json()
+        self.assertEqual(payload["mode"], "nearest")
+        self.assertEqual(payload["status"], "identified")
+        self.assertEqual([p["employee"]["employee_id"] for p in payload["identified"]], ["NV01"])
+        self.assertEqual([f["status"] for f in payload["faces"]], ["identified", "ignored"])
+
+    def test_batch_punch_checkin_checkout_idempotency_and_partial_errors(self):
+        self._enroll_employee("NV01", "Trần Văn A", 0)
+        self._enroll_employee("NV02", "Lê Thị B", 1)
+        self._enroll_employee("NV03", "Phạm Văn C", 2)
+
+        self.vision.batch_faces = [
+            AnalyzedFace((40, 200, 220, 40), embedding=self._unit_vec(0), status="ready"),
+            AnalyzedFace((40, 400, 220, 240), embedding=self._unit_vec(1), status="ready"),
+            AnalyzedFace((40, 600, 220, 440), embedding=self._unit_vec(2), status="ready"),
+        ]
+        identified = self.client.post("/api/identify/batch", files={"image": ("frame.jpg", b"fake", "image/jpeg")}).json()[
+            "identified"
+        ]
+        tok1, tok2, tok3 = [p["session_token"] for p in identified]
+
+        # 1. Batch check-in NV01 and NV02 together.
+        req1, req2 = str(uuid4()), str(uuid4())
+        in_resp = self.client.post(
+            "/api/me/punch/batch",
+            json={
+                "action": "in",
+                "items": [
+                    {"session_token": tok1, "request_id": req1},
+                    {"session_token": tok2, "request_id": req2},
+                ],
+            },
+        )
+        self.assertEqual(in_resp.status_code, 200, in_resp.text)
+        in_data = in_resp.json()
+        self.assertEqual((in_data["succeeded_count"], in_data["skipped_count"], in_data["failed_count"]), (2, 0, 0))
+        self.assertTrue(all(r["status"] == "confirmed" and r["attendance"]["is_arrive"] for r in in_data["results"]))
+
+        # 2. Replay req1 + fresh check-in for NV02 (already arrived -> skipped) + fresh check-in for NV03 (confirmed).
+        in_mixed = self.client.post(
+            "/api/me/punch/batch",
+            json={
+                "action": "in",
+                "items": [
+                    {"session_token": tok1, "request_id": req1},
+                    {"session_token": tok2, "request_id": str(uuid4())},
+                    {"session_token": tok3, "request_id": str(uuid4())},
+                ],
+            },
+        ).json()
+        self.assertEqual((in_mixed["succeeded_count"], in_mixed["skipped_count"], in_mixed["failed_count"]), (2, 1, 0))
+        self.assertTrue(in_mixed["results"][0]["replayed"])
+        self.assertEqual(in_mixed["results"][1]["code"], "already_checked_in")
+        self.assertEqual(in_mixed["results"][2]["status"], "confirmed")
+
+        # 3. Check-out after 10s (too soon for NV03 who just checked in at 08:05, ok if we advance NV01 first):
+        # Advance 10s -> all 3 are < 30s -> punch_too_soon. Advance another 30s -> NV01 & NV02 ready!
+        self.now += timedelta(seconds=10)
+        too_soon = self.client.post(
+            "/api/me/punch/batch",
+            json={
+                "action": "out",
+                "items": [
+                    {"session_token": tok1, "request_id": str(uuid4())},
+                    {"session_token": "expired-invalid-token-123456", "request_id": str(uuid4())},
+                ],
+            },
+        ).json()
+        self.assertEqual((too_soon["succeeded_count"], too_soon["skipped_count"], too_soon["failed_count"]), (0, 0, 2))
+        self.assertEqual(too_soon["results"][0]["code"], "punch_too_soon")
+        self.assertEqual(too_soon["results"][1]["code"], "personal_session_expired")
+
+        # 4. Advance 45s and check out NV01 & NV02 successfully.
+        self.now += timedelta(seconds=45)
+        out_resp = self.client.post(
+            "/api/me/punch/batch",
+            json={
+                "action": "out",
+                "items": [
+                    {"session_token": tok1, "request_id": str(uuid4())},
+                    {"session_token": tok2, "request_id": str(uuid4())},
+                ],
+            },
+        ).json()
+        self.assertEqual((out_resp["succeeded_count"], out_resp["skipped_count"], out_resp["failed_count"]), (2, 0, 0))
+        self.assertTrue(all(r["attendance"]["departed_at"] is not None for r in out_resp["results"]))
+
+    def test_vision_analyze_faces_real_logic_with_mocked_models(self):
+        vision = Vision(Settings(recognition_mode="multi", max_identify_faces=3, min_face_pixels=40, min_sharpness=0))
+        vision.ready = True
+        # Create valid JPEG with textured brightness
+        rng = np.random.default_rng(42)
+        arr = rng.integers(80, 180, size=(320, 480, 3), dtype=np.uint8)
+        buf = BytesIO()
+        Image.fromarray(arr).save(buf, format="JPEG")
+        raw = buf.getvalue()
+
+        lm1 = np.array([[80, 90], [130, 90], [105, 115], [88, 140], [122, 140]], dtype=np.float64)
+        lm2 = np.array([[280, 95], [320, 95], [300, 115], [286, 135], [314, 135]], dtype=np.float64)
+        lm3 = np.array([[410, 120], [425, 120], [417, 130], [412, 140], [422, 140]], dtype=np.float64)
+        fake_dets = [
+            (np.array([400.0, 100.0, 30.0, 30.0]), lm3, 0.90),  # too small -> quality_failed
+            (np.array([250.0, 60.0, 100.0, 110.0]), lm2, 0.92),  # spoof
+            (np.array([50.0, 50.0, 140.0, 150.0]), lm1, 0.95),  # nearest + live
+        ]
+        unit = np.eye(1, 512, dtype=np.float32).ravel()
+        with (
+            patch.object(vision, "_detect_with_scores", return_value=fake_dets),
+            patch.object(vision, "_liveness_batch", side_effect=lambda _img, boxes, crowd: [0.96, 0.12][: len(boxes)]),
+            patch.object(vision, "_embeddings_from_aligned", side_effect=lambda faces: [unit for _ in faces]),
+        ):
+            multi = vision.analyze_faces(raw, mode="multi", max_faces=3, liveness=True)
+            self.assertEqual(multi.total_detected, 3)
+            self.assertEqual([f.status for f in multi.faces], ["ready", "spoof", "quality_failed"])
+            self.assertEqual(multi.faces[2].issue, "face_too_small")
+            self.assertIsNotNone(multi.faces[0].embedding)
+
+            nearest = vision.analyze_faces(raw, mode="nearest", max_faces=1, liveness=True)
+            self.assertEqual([f.status for f in nearest.faces], ["ready", "ignored", "ignored"])
 
 
 if __name__ == "__main__":
