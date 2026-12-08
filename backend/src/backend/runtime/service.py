@@ -61,7 +61,7 @@ class AttendanceApplication:
             has_employees=bool(employees),
             has_compatible_employees=any(employee["compatible"] for employee in employees),
             recognition_mode=self.settings.recognition_mode,
-            max_identify_faces=self.settings.max_identify_faces,
+            max_identify_faces=1 if self.settings.recognition_mode == "nearest" else self.settings.max_identify_faces,
         )
 
     def _public_employee_attendance(self, employee: dict, row: dict | None) -> dict:

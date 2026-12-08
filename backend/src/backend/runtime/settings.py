@@ -46,7 +46,7 @@ class Settings:
     max_brightness: float = 220.0
     detector_size: int = 320
     multi_detector_size: int = 640
-    recognition_mode: str = "multi"
+    recognition_mode: str = "nearest"
     max_identify_faces: int = 4
     liveness_mode: str = "crowd_balanced"
     cpu_threads: int = 1

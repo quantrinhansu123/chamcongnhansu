@@ -112,12 +112,62 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
     dismissTimersRef.current.set(employeeId, timer)
   }, [clearDismissTimer, removeQueueItem])
 
+  const compatible = !!status?.has_compatible_employees
+  const hasEmployees = !!status?.has_employees
+  const mode: RecognitionMode = status?.recognition_mode ?? 'nearest'
+  const singleMode = mode === 'nearest'
+  const maxFaces = singleMode ? 1 : (status?.max_identify_faces ?? 4)
+
   const handleBatchIdentified = useCallback((
     people: IdentifiedPerson[],
     thumbnails: Map<string, string | null>,
   ) => {
+    if (viewingIdRef.current !== null) return
     const now = Date.now()
     setQueue(prev => {
+      if (singleMode) {
+        const nearest = people[0]
+        if (!nearest) return prev
+        const empId = nearest.employee.employee_id
+        const current = prev[0]
+        const freshThumb = thumbnails.get(empId) ?? null
+        if (current && current.employeeId === empId) {
+          setSelectedEmployeeId(empId)
+          return [
+            {
+              ...current,
+              employee: nearest.employee,
+              sessionToken: nearest.session_token,
+              expiresAt: nearest.expires_at,
+              thumbnail: freshThumb ?? current.thumbnail,
+              distance: nearest.distance,
+              detectedAt: now,
+            },
+          ]
+        }
+        const cooldownUntil = cooldownUntilRef.current.get(empId) ?? 0
+        if (now < cooldownUntil) return prev
+        if (current) {
+          clearDismissTimer(current.employeeId)
+          pendingIntentRef.current.delete(current.employeeId)
+          void logoutPersonalSession(current.sessionToken)
+        }
+        setBatchNotice(null)
+        setSelectedEmployeeId(empId)
+        return [
+          {
+            employeeId: empId,
+            employee: nearest.employee,
+            sessionToken: nearest.session_token,
+            expiresAt: nearest.expires_at,
+            thumbnail: freshThumb,
+            distance: nearest.distance,
+            detectedAt: now,
+            checked: true,
+          },
+        ]
+      }
+
       const byId = new Map(prev.map(item => [item.employeeId, item]))
       const additions: RecognizedQueueItem[] = []
 
@@ -126,7 +176,6 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
         const existing = byId.get(empId)
         const freshThumb = thumbnails.get(empId) ?? null
         if (existing) {
-          // Keep existing selection & punch badge while refreshing token and live attendance state.
           byId.set(empId, {
             ...existing,
             employee: person.employee,
@@ -138,7 +187,6 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
           })
           continue
         }
-        // Skip employees still in brief post-punch cooldown so they don't re-pop while walking away.
         const cooldownUntil = cooldownUntilRef.current.get(empId) ?? 0
         if (now < cooldownUntil) continue
 
@@ -172,18 +220,12 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
         if (currentSelected && kept.some(item => item.employeeId === currentSelected)) {
           return currentSelected
         }
-        // Auto-select only when there is a single person; for multiple people, user clicks 1 face then clicks Xem.
         return kept.length === 1 ? kept[0].employeeId : null
       })
 
       return kept
     })
-  }, [clearDismissTimer])
-
-  const compatible = !!status?.has_compatible_employees
-  const hasEmployees = !!status?.has_employees
-  const mode: RecognitionMode = status?.recognition_mode ?? 'multi'
-  const maxFaces = status?.max_identify_faces ?? 4
+  }, [clearDismissTimer, singleMode])
 
   const camera = useCameraRecognition({
     recognitionEnabled: compatible,
@@ -284,7 +326,7 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
   const handleBatchPunch = useCallback(async (action: PunchAction) => {
     if (punchingAction !== null) return
     const candidates = queueRef.current.filter(item => {
-      if (!item.checked) return false
+      if (!singleMode && !item.checked) return false
       return action === 'in'
         ? !item.employee.is_arrive
         : item.employee.is_arrive && !item.employee.departed_at
@@ -384,12 +426,17 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
 
       const verb = action === 'out' ? 'giờ ra' : 'giờ vào'
       if (response.succeeded_count > 0 && response.failed_count === 0) {
+        const firstConfirmed = response.results.find(r => r.status === 'confirmed')
         setBatchNotice({
           kind: 'success',
-          title: `Đã ghi ${verb} cho ${response.succeeded_count} nhân viên`,
-          subtitle: response.skipped_count > 0
-            ? `Đã giữ nguyên ${response.skipped_count} nhân viên không cần ghi lại.`
-            : 'Giờ chấm công đã được lưu trên máy chủ.',
+          title: singleMode
+            ? `Đã ghi ${verb}`
+            : `Đã ghi ${verb} cho ${response.succeeded_count} nhân viên`,
+          subtitle: singleMode && firstConfirmed?.name
+            ? `${firstConfirmed.name} — giờ chấm công đã được lưu trên máy chủ.`
+            : response.skipped_count > 0
+              ? `Đã giữ nguyên ${response.skipped_count} nhân viên không cần ghi lại.`
+              : 'Giờ chấm công đã được lưu trên máy chủ.',
         })
       } else if (response.succeeded_count > 0 && response.failed_count > 0) {
         setBatchNotice({
@@ -422,7 +469,7 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
       if (punchAbortRef.current === controller) punchAbortRef.current = null
       setPunchingAction(null)
     }
-  }, [punchingAction, removeQueueItem, scheduleAutoDismiss])
+  }, [punchingAction, removeQueueItem, scheduleAutoDismiss, singleMode])
 
   const handleViewSelected = useCallback(() => {
     if (!selectedEmployeeId) return
@@ -533,9 +580,13 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
             selectedEmployeeId={selectedEmployeeId}
             punchingAction={punchingAction}
             batchNotice={batchNotice}
+            singleMode={singleMode}
             onSelectCard={setSelectedEmployeeId}
             onToggleCheck={handleToggleCheck}
-            onRemoveItem={empId => removeQueueItem(empId, true)}
+            onRemoveItem={empId => {
+              cooldownUntilRef.current.delete(empId)
+              removeQueueItem(empId, true)
+            }}
             onClearAll={handleClearAll}
             onPunchIn={() => void handleBatchPunch('in')}
             onPunchOut={() => void handleBatchPunch('out')}
@@ -548,6 +599,7 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
         open={viewingSession !== null}
         size="lg"
         className="personal-detail-modal"
+        selectorPrimaryFocus="#personal-name"
         onClose={() => closeViewingModal()}
         preventCloseOnClickOutside={false}
       >

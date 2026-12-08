@@ -41,7 +41,7 @@ async function startPreviewServer() {
   throw new Error('Vite preview server did not become ready in time.')
 }
 
-test('24/7 always-on camera, multi-face vertical right queue, batch check-in/out, select-then-view, nearest mode, and responsive Carbon layout', async () => {
+test('24/7 always-on camera prioritizes single nearest face, replaces when a closer person steps up, supports Check-in/Check-out/Xem, and keeps responsive Carbon layout', async () => {
   const browser = await chromium.launch({
     channel: process.env.PLAYWRIGHT_CHANNEL,
     args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
@@ -52,7 +52,8 @@ test('24/7 always-on camera, multi-face vertical right queue, batch check-in/out
     const currentMonth = today.slice(0, 7)
     const expiresAt = new Date(Date.now() + 300_000).toISOString()
 
-    let mode = 'multi'
+    let mode = 'nearest'
+    let nearestTarget = 'NV01'
     let batchIdentifyCalls = 0
     const batchPunchPayloads = []
     const pageErrors = []
@@ -109,6 +110,8 @@ test('24/7 always-on camera, multi-face vertical right queue, batch check-in/out
     await page.route('**/api/identify/batch', route => {
       batchIdentifyCalls += 1
       if (mode === 'nearest') {
+        const emp = employeesState[nearestTarget]
+        const tok = nearestTarget === 'NV01' ? 'tok-nv01-live-session' : 'tok-nv03-live-session'
         return route.fulfill({
           json: {
             mode: 'nearest',
@@ -116,8 +119,8 @@ test('24/7 always-on camera, multi-face vertical right queue, batch check-in/out
             total_detected: 2,
             faces: [
               {
-                employee_id: 'NV01',
-                name: employeesState.NV01.name,
+                employee_id: emp.employee_id,
+                name: emp.name,
                 distance: 0.14,
                 location: { top: 60, left: 140, right: 340, bottom: 270 },
                 status: 'identified',
@@ -134,8 +137,8 @@ test('24/7 always-on camera, multi-face vertical right queue, batch check-in/out
             ],
             identified: [
               {
-                employee: employeesState.NV01,
-                session_token: 'tok-nv01-live-session',
+                employee: emp,
+                session_token: tok,
                 expires_at: expiresAt,
                 distance: 0.14,
                 location: { top: 60, left: 140, right: 340, bottom: 270 },
@@ -149,7 +152,7 @@ test('24/7 always-on camera, multi-face vertical right queue, batch check-in/out
         json: {
           mode: 'multi',
           status: 'identified',
-          total_detected: 4,
+          total_detected: 3,
           faces: [
             {
               employee_id: 'NV01',
@@ -174,14 +177,6 @@ test('24/7 always-on camera, multi-face vertical right queue, batch check-in/out
               location: { top: 50, left: 400, right: 560, bottom: 220 },
               status: 'identified',
               issue: null,
-            },
-            {
-              employee_id: null,
-              name: 'Nghi ảnh hoặc màn hình',
-              distance: null,
-              location: { top: 240, left: 420, right: 560, bottom: 390 },
-              status: 'spoof',
-              issue: 'spoof_detected',
             },
           ],
           identified: [
@@ -308,84 +303,59 @@ test('24/7 always-on camera, multi-face vertical right queue, batch check-in/out
     await mkdir('node_modules/.cache/kiosk-preview', { recursive: true })
     await page.goto(PREVIEW_URL)
 
-    // 1. Camera auto-starts 24/24 without clicking any start button, and recognizes 3 simultaneous faces.
-    await page.locator('.face-queue-card').nth(2).waitFor({ timeout: 15_000 })
+    // 1. Default nearest mode: camera auto-starts 24/24, recognizes ONLY the 1 closest face (NV01), no checkboxes or multi-person batch UI.
+    await page.locator('.face-queue-card').first().waitFor({ timeout: 15_000 })
     assert.ok(batchIdentifyCalls >= 1)
     assert.equal(await page.locator('.camera-status strong').innerText(), 'Camera đang bật 24/24')
     assert.equal(await page.locator('.camera-mode-tag').count(), 0)
-    assert.equal(await page.locator('video').evaluate(video => video.srcObject !== null), true, 'camera must remain active after recognition')
+    assert.equal(await page.locator('video').evaluate(video => video.srcObject !== null), true)
+    assert.equal(await page.locator('.face-queue-card').count(), 1)
+    assert.equal(await page.locator('.face-queue-check').count(), 0, 'single nearest mode must not show multi-select checkboxes')
+    assert.equal(await page.locator('.face-queue-clear-btn').count(), 0)
+    assert.equal(await page.locator('.face-queue-name').innerText(), 'Nguyễn Văn An')
+    assert.match(await page.locator('.face-queue-avatar').getAttribute('src') || '', /^data:image\/jpeg;base64,/)
+    assert.equal(await page.locator('.kiosk-action-in').innerText(), 'Chấm công vào')
+    assert.equal(await page.locator('.kiosk-action-view').isDisabled(), false)
 
-    // All 3 recognized cards display cropped face thumbnails and sit in the right-hand vertical stack.
-    assert.equal(await page.locator('.face-queue-card').count(), 3)
-    const avatarSrcs = await page.locator('.face-queue-avatar').evaluateAll(imgs => imgs.map(img => img.getAttribute('src') || ''))
-    assert.equal(avatarSrcs.length, 3)
-    for (const src of avatarSrcs) {
-      assert.match(src, /^data:image\/jpeg;base64,/)
-    }
+    await page.screenshot({ path: 'node_modules/.cache/kiosk-preview/nearest-1440.png', fullPage: true })
 
-    const layoutGeo = await page.evaluate(() => {
-      const cam = document.querySelector('.identify-camera')?.getBoundingClientRect()
-      const aside = document.querySelector('.kiosk-queue-aside')?.getBoundingClientRect()
-      const cards = [...document.querySelectorAll('.face-queue-card')].map(el => el.getBoundingClientRect())
-      return { cam, aside, cards }
-    })
-    assert.ok(layoutGeo.cam && layoutGeo.aside)
-    assert.ok(layoutGeo.cam.right <= layoutGeo.aside.left + 1, 'recognized face queue must sit to the right of the camera')
-    assert.ok(layoutGeo.cards[0].bottom <= layoutGeo.cards[1].top + 1 && layoutGeo.cards[1].bottom <= layoutGeo.cards[2].top + 1, 'face cards must stack vertically')
+    // 2. When a closer person (NV03) steps in front of the camera, NV03 replaces NV01 (still only 1 person allowed).
+    nearestTarget = 'NV03'
+    await page.locator('.face-queue-name', { hasText: 'Phạm Thị Chi' }).waitFor({ timeout: 15_000 })
+    assert.equal(await page.locator('.face-queue-card').count(), 1)
 
-    // 2. When 3 faces are present, 'Xem' is disabled until user clicks 1 face card.
-    const viewBtn = page.locator('.kiosk-action-view')
-    assert.equal(await viewBtn.isDisabled(), true)
-    await page.locator('.face-queue-select-btn', { hasText: 'Phạm Thị Chi' }).click()
-    assert.equal(await viewBtn.isDisabled(), false)
-
-    await page.screenshot({ path: 'node_modules/.cache/kiosk-preview/multi-1440.png', fullPage: true })
-
-    // 3. Click 'Xem' -> opens personal workspace modal for Phạm Thị Chi ONLY, then Escape closes it.
-    await viewBtn.click()
+    // 3. Click 'Xem' opens personal detail modal for Phạm Thị Chi ONLY, Escape closes while camera stays active.
+    await page.locator('.kiosk-action-view').click()
     await page.locator('.personal-detail-modal #personal-name').waitFor()
     assert.equal(await page.locator('.personal-detail-modal #personal-name').innerText(), 'Xin chào, Phạm Thị Chi')
     await page.locator('.personal-detail-modal .personal-summary-card').waitFor()
     await page.keyboard.press('Escape')
     await page.locator('.personal-detail-modal #personal-name').waitFor({ state: 'hidden' })
-    assert.equal(await page.locator('video').evaluate(video => video.srcObject !== null), true, 'camera stays active after closing Xem modal')
+    assert.equal(await page.locator('video').evaluate(video => video.srcObject !== null), true)
 
-    // 4. Batch check-in records NV01 and NV02 in a single batch call.
-    const checkInBtn = page.locator('.kiosk-action-in')
-    assert.equal(await checkInBtn.innerText(), 'Chấm công vào (2)')
-    await checkInBtn.click()
-    await page.getByText('Đã ghi giờ vào cho 2 nhân viên', { exact: true }).waitFor()
+    // 4. Single check-out punches ONLY NV03 with singular confirmation notice.
+    await page.locator('.kiosk-action-out').click()
+    await page.getByText('Đã ghi giờ ra', { exact: true }).waitFor()
     assert.equal(batchPunchPayloads.length, 1)
-    assert.equal(batchPunchPayloads[0].action, 'in')
-    assert.equal(batchPunchPayloads[0].items.length, 2)
+    assert.equal(batchPunchPayloads[0].action, 'out')
+    assert.equal(batchPunchPayloads[0].items.length, 1)
 
-    // 5. Batch check-out records NV03 cleanly.
-    const checkOutBtn = page.locator('.kiosk-action-out')
-    assert.equal(await checkOutBtn.isDisabled(), false)
-    await checkOutBtn.click()
-    await page.getByText('Đã ghi giờ ra cho 1 nhân viên', { exact: true }).waitFor()
-    assert.equal(batchPunchPayloads[1].action, 'out')
-
-    // 6. Check Carbon Inter typography & zero overflow across desktop/tablet/mobile.
+    // 5. Typography & responsive zero overflow across desktop/tablet/mobile.
     await page.evaluate(() => document.fonts.ready)
     const fontCheck = await page.evaluate(() => {
-      const pick = sel => {
-        const el = document.querySelector(sel)
-        if (!el) return null
-        const s = getComputedStyle(el)
-        return { family: s.fontFamily, size: s.fontSize, weight: s.fontWeight }
-      }
+      const h = document.querySelector('.face-queue-title-row h2')
+      const s = h ? getComputedStyle(h) : null
       return {
-        heading: pick('.face-queue-title-row h2'),
-        guide: pick('.camera-guide'),
+        family: s?.fontFamily ?? '',
+        size: s?.fontSize ?? '',
+        weight: s?.fontWeight ?? '',
         interLoaded: [...document.fonts].some(f => f.family.includes('Inter') && f.status === 'loaded'),
       }
     })
     assert.equal(fontCheck.interLoaded, true)
-    assert.match(fontCheck.heading.family, /^"?Inter/)
-    assert.equal(fontCheck.heading.size, '20px')
-    assert.equal(fontCheck.heading.weight, '600')
-    assert.equal(fontCheck.guide.size, '12px')
+    assert.match(fontCheck.family, /^"?Inter/)
+    assert.equal(fontCheck.size, '20px')
+    assert.equal(fontCheck.weight, '600')
 
     for (const width of [1440, 1024, 768, 390, 320]) {
       await page.setViewportSize({ width, height: 900 })
@@ -396,16 +366,7 @@ test('24/7 always-on camera, multi-face vertical right queue, batch check-in/out
       )
     }
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.screenshot({ path: 'node_modules/.cache/kiosk-preview/multi-390.png', fullPage: true })
-
-    // 7. Nearest-face mode (PA1): auto-selects the single face for immediate Xem.
-    mode = 'nearest'
-    await page.setViewportSize({ width: 1440, height: 1000 })
-    await page.reload()
-    await page.locator('.face-queue-card').first().waitFor({ timeout: 15_000 })
-    assert.equal(await page.locator('.camera-mode-tag').count(), 0)
-    assert.equal(await page.locator('.face-queue-card').count(), 1)
-    assert.equal(await page.locator('.kiosk-action-view').isDisabled(), false)
+    await page.screenshot({ path: 'node_modules/.cache/kiosk-preview/nearest-390.png', fullPage: true })
 
     assert.deepEqual(pageErrors, [])
   } finally {

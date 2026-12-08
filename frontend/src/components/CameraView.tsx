@@ -79,7 +79,11 @@ function recognitionMessage(
   if (state === 'recognizing') return 'Đang nhận diện khuôn mặt…'
   if (state === 'recognized') {
     const names = [...new Set(faces.filter(face => face.status === 'identified' && face.employee_id).map(face => face.name))]
-    if (names.length > 0) {
+    if (names.length === 1) {
+      const suffix = error ? ` (${error})` : ''
+      return `Đã nhận diện: ${names[0]}${suffix}`
+    }
+    if (names.length > 1) {
       const suffix = error ? ` (${error})` : ''
       return `Đã nhận diện (${names.length}): ${names.join(', ')}${suffix}`
     }
@@ -110,7 +114,7 @@ function faceBoxLabel(face: BatchRecognizedFace): string {
   if (face.status === 'quality_failed') {
     return (face.issue && QUALITY_HINTS[face.issue]) || 'Chưa đủ rõ mặt'
   }
-  if (face.status === 'ignored') return 'Đang chờ lượt'
+  if (face.status === 'ignored') return ''
   return 'Chưa nhận diện'
 }
 
@@ -171,18 +175,21 @@ export function CameraView({
                 const width = ((face.location.right - face.location.left) / Math.max(1, frameSize.width)) * 100
                 const height = ((face.location.bottom - face.location.top) / Math.max(1, frameSize.height)) * 100
                 const boxClass = `face-box status-${face.status}${face.employee_id ? '' : ' unknown'}`
+                const label = faceBoxLabel(face)
                 return (
                   <div
                     className={boxClass}
                     key={`${face.employee_id ?? face.status}-${face.location.left}-${face.location.top}-${index}`}
                     style={{ top: `${top}%`, left: `${left}%`, width: `${width}%`, height: `${height}%` }}
                   >
-                    <span
-                      className="face-label"
-                      style={left + width / 2 > 55 ? { left: 'auto', right: '-2px' } : undefined}
-                    >
-                      {faceBoxLabel(face)}
-                    </span>
+                    {label ? (
+                      <span
+                        className="face-label"
+                        style={left + width / 2 > 55 ? { left: 'auto', right: '-2px' } : undefined}
+                      >
+                        {label}
+                      </span>
+                    ) : null}
                   </div>
                 )
               })}

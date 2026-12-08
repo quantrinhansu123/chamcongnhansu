@@ -76,8 +76,8 @@ function cropFaceThumbnail(sourceCanvas: HTMLCanvasElement, location: FaceLocati
 export function useCameraRecognition({
   recognitionEnabled,
   autoStart = true,
-  mode = 'multi',
-  maxFaces = 4,
+  mode = 'nearest',
+  maxFaces = 1,
   paused = false,
   onBatchIdentified,
 }: UseCameraRecognitionOptions) {
@@ -430,9 +430,9 @@ export function useCameraRecognition({
       } else if (
         lastAllIdentifiedRef.current &&
         localFaces.length === lastFaceCountRef.current &&
-        now - lastServerCallRef.current < 2200
+        now - lastServerCallRef.current < (mode === 'nearest' ? 1200 : 2200)
       ) {
-        // Everyone visible is already identified in the queue; wait before refreshing.
+        // Everyone visible is already identified; wait briefly before refreshing.
         delayRef.current = 350
         return
       }

@@ -75,8 +75,8 @@ class PendingRequest(PublicModel):
 class IdentifyStatus(PublicModel):
     has_employees: bool
     has_compatible_employees: bool
-    recognition_mode: Literal["multi", "nearest"] = "multi"
-    max_identify_faces: int = 4
+    recognition_mode: Literal["multi", "nearest"] = "nearest"
+    max_identify_faces: int = 1
 
 
 class IdentifyResponse(PublicModel):

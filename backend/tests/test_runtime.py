@@ -427,8 +427,8 @@ class RuntimeTests(unittest.TestCase):
             {
                 "has_employees": False,
                 "has_compatible_employees": False,
-                "recognition_mode": "multi",
-                "max_identify_faces": 4,
+                "recognition_mode": "nearest",
+                "max_identify_faces": 1,
             },
         )
         self.assertEqual(self.enroll().status_code, 403)
@@ -451,8 +451,8 @@ class RuntimeTests(unittest.TestCase):
             {
                 "has_employees": True,
                 "has_compatible_employees": True,
-                "recognition_mode": "multi",
-                "max_identify_faces": 4,
+                "recognition_mode": "nearest",
+                "max_identify_faces": 1,
             },
         )
         identified = self.client.post("/api/identify", files={"image": ("frame.jpg", b"fake", "image/jpeg")})
@@ -1438,11 +1438,11 @@ class GalleryAndVisionTests(unittest.TestCase):
 
     def test_recognition_mode_settings_validation(self):
         defaults = Settings()
-        self.assertEqual(defaults.recognition_mode, "multi")
+        self.assertEqual(defaults.recognition_mode, "nearest")
         self.assertEqual(defaults.max_identify_faces, 4)
         self.assertEqual(defaults.liveness_mode, "crowd_balanced")
         self.assertEqual(defaults.multi_detector_size, 640)
-        self.assertEqual(Settings(recognition_mode="nearest", max_identify_faces=1, liveness_mode="strict").recognition_mode, "nearest")
+        self.assertEqual(Settings(recognition_mode="multi", max_identify_faces=4, liveness_mode="strict").recognition_mode, "multi")
         with self.assertRaises(ValueError):
             Settings(recognition_mode="invalid")
         with self.assertRaises(ValueError):
@@ -1472,6 +1472,13 @@ class GalleryAndVisionTests(unittest.TestCase):
         self.assertGreater(
             face_proximity_score(close_box, close_lm, 640, 480),
             face_proximity_score(far_box, far_lm, 640, 480),
+        )
+        # An off-center closer face must still beat a centered farther face.
+        off_center_close = np.array([30.0, 100.0, 185.0, 200.0])
+        centered_farther = np.array([235.0, 155.0, 165.0, 175.0])
+        self.assertGreater(
+            face_proximity_score(off_center_close, None, 640, 480),
+            face_proximity_score(centered_farther, None, 640, 480),
         )
 
 

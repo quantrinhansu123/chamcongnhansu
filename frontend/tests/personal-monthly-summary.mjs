@@ -784,14 +784,19 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
 
     // 9. Explicit Thoát button closes personal summary modal cleanly.
     await page.setViewportSize({ width: 1440, height: 1000 })
-    await page.locator('.personal-detail-modal').getByRole('button', { name: 'Thoát', exact: true }).click()
+    await page.evaluate(() => {
+      const modalBody = document.querySelector('.personal-detail-modal .cds--modal-content')
+      if (modalBody) modalBody.scrollTop = 0
+    })
+    const thoatBtn = page.locator('.personal-detail-modal').getByRole('button', { name: 'Thoát', exact: true })
+    await thoatBtn.click()
     await page.locator('.personal-detail-modal #personal-name').waitFor({ state: 'hidden' })
     assert.equal(await page.locator('.personal-summary-card').count(), 0)
 
     // 10. 401 personal_session_expired clears session cleanly.
     activeToken = 'tok-emp-002'
     forceExpiredSession = true
-    await page.locator('.face-queue-clear-btn').click()
+    await page.locator('.face-queue-remove button').click()
     await page.locator('.face-queue-card').first().waitFor({ timeout: 15_000 })
     await page.locator('.kiosk-action-view').click()
     await page.getByText('Phiên cá nhân đã kết thúc', { exact: true }).waitFor()

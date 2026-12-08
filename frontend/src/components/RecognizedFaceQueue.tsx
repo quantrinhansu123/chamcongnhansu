@@ -25,6 +25,7 @@ interface RecognizedFaceQueueProps {
   selectedEmployeeId: string | null
   punchingAction: PunchAction | null
   batchNotice: BatchNotice | null
+  singleMode: boolean
   onSelectCard: (employeeId: string) => void
   onToggleCheck: (employeeId: string) => void
   onRemoveItem: (employeeId: string) => void
@@ -39,6 +40,7 @@ export function RecognizedFaceQueue({
   selectedEmployeeId,
   punchingAction,
   batchNotice,
+  singleMode,
   onSelectCard,
   onToggleCheck,
   onRemoveItem,
@@ -47,10 +49,10 @@ export function RecognizedFaceQueue({
   onPunchOut,
   onViewSelected,
 }: RecognizedFaceQueueProps) {
-  const checkedItems = items.filter(item => item.checked)
+  const checkedItems = singleMode ? items : items.filter(item => item.checked)
   const eligibleInCount = checkedItems.filter(item => !item.employee.is_arrive).length
   const eligibleOutCount = checkedItems.filter(item => item.employee.is_arrive && !item.employee.departed_at).length
-  const selectedItem = items.find(item => item.employeeId === selectedEmployeeId) ?? null
+  const selectedItem = items.find(item => item.employeeId === selectedEmployeeId) ?? (singleMode ? (items[0] ?? null) : null)
   const punching = punchingAction !== null
 
   return (
@@ -58,16 +60,20 @@ export function RecognizedFaceQueue({
       <div className="face-queue-header">
         <div className="face-queue-title-group">
           <div className="face-queue-title-row">
-            <h2 id="face-queue-heading">Vừa nhận diện</h2>
-            <span className="face-queue-count" aria-label={`${items.length} khuôn mặt vừa nhận diện`}>
-              {items.length}
-            </span>
+            <h2 id="face-queue-heading">{singleMode ? 'Khuôn mặt đã nhận diện' : 'Vừa nhận diện'}</h2>
+            {!singleMode ? (
+              <span className="face-queue-count" aria-label={`${items.length} khuôn mặt vừa nhận diện`}>
+                {items.length}
+              </span>
+            ) : null}
           </div>
           <p className="face-queue-subtitle">
-            Bấm chọn 1 khuôn mặt rồi bấm Xem để mở bảng công cá nhân.
+            {singleMode
+              ? 'Hệ thống ưu tiên người gần camera nhất. Bấm Chấm công vào, Chấm công ra hoặc Xem chi tiết.'
+              : 'Bấm chọn 1 khuôn mặt rồi bấm Xem để mở bảng công cá nhân.'}
           </p>
         </div>
-        {items.length > 0 ? (
+        {!singleMode && items.length > 0 ? (
           <Button
             kind="ghost"
             size="sm"
@@ -85,31 +91,34 @@ export function RecognizedFaceQueue({
         <div className="identify-detail-empty face-queue-empty">
           <h3>Đang chờ nhận diện khuôn mặt</h3>
           <p>
-            Camera đang bật tự động. Đưa mặt vào khung hình để danh sách ảnh khuôn mặt xuất hiện tại đây
-            cùng các nút Chấm công vào, Chấm công ra và Xem.
+            {singleMode
+              ? 'Camera đang bật tự động. Đưa khuôn mặt lại gần camera để nhận diện rồi bấm Chấm công vào, Chấm công ra hoặc Xem.'
+              : 'Camera đang bật tự động. Đưa mặt vào khung hình để danh sách ảnh khuôn mặt xuất hiện tại đây cùng các nút Chấm công vào, Chấm công ra và Xem.'}
           </p>
         </div>
       ) : (
         <ul className="face-queue-list" aria-label="Danh sách khuôn mặt vừa nhận diện">
           {items.map(item => {
-            const isSelected = item.employeeId === selectedEmployeeId
+            const isSelected = singleMode || item.employeeId === selectedEmployeeId
             const checkedIn = item.employee.is_arrive
             const checkedOut = !!item.employee.departed_at
             return (
               <li
                 key={item.employeeId}
-                className={`face-queue-card${isSelected ? ' is-selected' : ''}${item.lastPunch?.status === 'confirmed' ? ' is-punched' : ''}`}
+                className={`face-queue-card${singleMode ? ' is-single' : ''}${isSelected ? ' is-selected' : ''}${item.lastPunch?.status === 'confirmed' ? ' is-punched' : ''}`}
               >
-                <div className="face-queue-check">
-                  <Checkbox
-                    id={`queue-check-${item.employeeId}`}
-                    labelText={`Chọn ${item.employee.name} để chấm công`}
-                    hideLabel
-                    checked={item.checked}
-                    disabled={punching}
-                    onChange={() => onToggleCheck(item.employeeId)}
-                  />
-                </div>
+                {!singleMode ? (
+                  <div className="face-queue-check">
+                    <Checkbox
+                      id={`queue-check-${item.employeeId}`}
+                      labelText={`Chọn ${item.employee.name} để chấm công`}
+                      hideLabel
+                      checked={item.checked}
+                      disabled={punching}
+                      onChange={() => onToggleCheck(item.employeeId)}
+                    />
+                  </div>
+                ) : null}
 
                 <button
                   type="button"
@@ -199,7 +208,7 @@ export function RecognizedFaceQueue({
           >
             {punchingAction === 'in'
               ? 'Đang ghi giờ vào…'
-              : eligibleInCount > 1
+              : !singleMode && eligibleInCount > 1
                 ? `Chấm công vào (${eligibleInCount})`
                 : 'Chấm công vào'}
           </Button>
@@ -212,7 +221,7 @@ export function RecognizedFaceQueue({
           >
             {punchingAction === 'out'
               ? 'Đang ghi giờ ra…'
-              : eligibleOutCount > 1
+              : !singleMode && eligibleOutCount > 1
                 ? `Chấm công ra (${eligibleOutCount})`
                 : 'Chấm công ra'}
           </Button>
@@ -230,9 +239,11 @@ export function RecognizedFaceQueue({
 
         <p className="face-queue-action-hint" role="status">
           {items.length === 0
-            ? 'Danh sách trống. Hệ thống chỉ ghi công khi bạn bấm Chấm công vào hoặc Chấm công ra.'
+            ? 'Hệ thống chỉ ghi công khi bạn bấm Chấm công vào hoặc Chấm công ra.'
             : selectedItem
-              ? `Đang chọn: ${selectedItem.employee.name} (${selectedItem.employee.employee_id}). Bấm Xem để xem tổng hợp công cá nhân.`
+              ? singleMode
+                ? `${selectedItem.employee.name} (${selectedItem.employee.employee_id}) — bấm Chấm công vào, Chấm công ra hoặc Xem chi tiết.`
+                : `Đang chọn: ${selectedItem.employee.name} (${selectedItem.employee.employee_id}). Bấm Xem để xem tổng hợp công cá nhân.`
               : 'Nhấn chọn 1 khuôn mặt trong danh sách phía trên rồi bấm Xem.'}
         </p>
       </div>

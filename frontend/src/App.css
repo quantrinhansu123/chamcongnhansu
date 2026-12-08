@@ -689,6 +689,9 @@
   background: #f8faf8;
   transition: background-color 140ms ease, border-color 140ms ease;
 }
+.face-queue-card.is-single {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
 .face-queue-card:hover {
   background: #f1f8f3;
 }
@@ -870,11 +873,8 @@
 
 .personal-detail-modal .cds--modal-container {
   max-width: 1040px;
-  max-height: 92vh;
-  max-height: 92dvh;
 }
 .personal-detail-modal .cds--modal-header {
-  flex-shrink: 0;
   border-bottom: 1px solid var(--line);
   margin-bottom: 0;
   padding-bottom: var(--cds-spacing-04);

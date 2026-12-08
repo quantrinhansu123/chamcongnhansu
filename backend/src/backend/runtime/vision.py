@@ -129,7 +129,7 @@ def face_proximity_score(box: np.ndarray, landmarks: np.ndarray | None, frame_wi
     cx = (x + w * 0.5) / max(1, frame_width)
     cy = (y + h * 0.5) / max(1, frame_height)
     center_dist = float(np.hypot(cx - 0.5, cy - 0.5))
-    center_weight = max(0.82, 1.0 - center_dist * 0.25)
+    center_weight = max(0.95, 1.0 - center_dist * 0.08)
     return size_proxy * center_weight
 
 
