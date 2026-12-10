@@ -1,5 +1,5 @@
 import { Button, Checkbox, InlineNotification, Tag } from '@carbon/react'
-import { CheckmarkFilled, Close, UserAvatar, View } from '@carbon/icons-react'
+import { CheckmarkFilled, Close, UserAvatar } from '@carbon/icons-react'
 import type { PunchAction, RecognizedQueueItem } from '../types/face'
 
 const ZONE = 'Asia/Ho_Chi_Minh'
@@ -32,7 +32,6 @@ interface RecognizedFaceQueueProps {
   onClearAll: () => void
   onPunchIn: () => void
   onPunchOut: () => void
-  onViewSelected: () => void
 }
 
 export function RecognizedFaceQueue({
@@ -47,7 +46,6 @@ export function RecognizedFaceQueue({
   onClearAll,
   onPunchIn,
   onPunchOut,
-  onViewSelected,
 }: RecognizedFaceQueueProps) {
   const checkedItems = singleMode ? items : items.filter(item => item.checked)
   const eligibleInCount = checkedItems.filter(item => !item.employee.is_arrive).length
@@ -69,8 +67,8 @@ export function RecognizedFaceQueue({
           </div>
           <p className="face-queue-subtitle">
             {singleMode
-              ? 'Hệ thống ưu tiên người gần camera nhất. Bấm Chấm công vào, Chấm công ra hoặc Xem chi tiết.'
-              : 'Bấm chọn 1 khuôn mặt rồi bấm Xem để mở bảng công cá nhân.'}
+              ? 'Hệ thống ưu tiên người gần camera nhất. Chi tiết chấm công hiện ở bên phải.'
+              : 'Chọn checkbox để chấm công hàng loạt, hoặc bấm thẻ để mở chi tiết cá nhân.'}
           </p>
         </div>
         {!singleMode && items.length > 0 ? (
@@ -92,8 +90,8 @@ export function RecognizedFaceQueue({
           <h3>Đang chờ nhận diện khuôn mặt</h3>
           <p>
             {singleMode
-              ? 'Camera đang bật tự động. Đưa khuôn mặt lại gần camera để nhận diện rồi bấm Chấm công vào, Chấm công ra hoặc Xem.'
-              : 'Camera đang bật tự động. Đưa mặt vào khung hình để danh sách ảnh khuôn mặt xuất hiện tại đây cùng các nút Chấm công vào, Chấm công ra và Xem.'}
+              ? 'Camera đang bật tự động. Đưa khuôn mặt lại gần camera để xem chi tiết chấm công bên phải.'
+              : 'Camera đang bật tự động. Đưa mặt vào khung hình để danh sách ảnh khuôn mặt xuất hiện tại đây cùng các nút Chấm công vào, Chấm công ra và Thoát.'}
           </p>
         </div>
       ) : (
@@ -228,12 +226,11 @@ export function RecognizedFaceQueue({
           <Button
             kind="tertiary"
             type="button"
-            className="kiosk-action-btn kiosk-action-view"
-            renderIcon={View}
-            disabled={!selectedItem}
-            onClick={onViewSelected}
+            className="kiosk-action-btn kiosk-action-exit"
+            disabled={punching || items.length === 0}
+            onClick={onClearAll}
           >
-            Xem
+            Thoát
           </Button>
         </div>
 
@@ -241,10 +238,8 @@ export function RecognizedFaceQueue({
           {items.length === 0
             ? 'Hệ thống chỉ ghi công khi bạn bấm Chấm công vào hoặc Chấm công ra.'
             : selectedItem
-              ? singleMode
-                ? `${selectedItem.employee.name} (${selectedItem.employee.employee_id}) — bấm Chấm công vào, Chấm công ra hoặc Xem chi tiết.`
-                : `Đang chọn: ${selectedItem.employee.name} (${selectedItem.employee.employee_id}). Bấm Xem để xem tổng hợp công cá nhân.`
-              : 'Nhấn chọn 1 khuôn mặt trong danh sách phía trên rồi bấm Xem.'}
+              ? `Đang chọn: ${selectedItem.employee.name} (${selectedItem.employee.employee_id}). Bấm thẻ để mở chi tiết, hoặc Thoát để gỡ hết.`
+              : 'Tick checkbox để chấm công hàng loạt, hoặc bấm một thẻ để mở chi tiết cá nhân.'}
         </p>
       </div>
     </section>

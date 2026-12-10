@@ -5,7 +5,15 @@ import {
 import {
   ApiError, getPersonalAttendanceRecords, getPersonalRequestStatus, submitPersonalPunch,
 } from '../services/api'
-import { describeAttendanceRecordNote, formatElapsedHoursVi } from '../utils/monthlySummary'
+import {
+  calculateEarlyLeaveMinutesForRow,
+  calculateLateMinutesForRow,
+  DEFAULT_SATURDAY_END,
+  DEFAULT_WORKDAY_END,
+  describeAttendanceRecordNote,
+  formatElapsedHoursVi,
+  formatWorkUnitsVi,
+} from '../utils/monthlySummary'
 import { PersonalMonthlySummary } from './PersonalMonthlySummary'
 import type { AttendanceRecord, EmployeeAttendance, PersonalSession, PunchAction, RecognitionResponse } from '../types/face'
 
@@ -22,6 +30,21 @@ const formatTime = (value: string | null) => value
   ? new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: ZONE }).format(new Date(value))
   : '—'
 const formatCountdown = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+const dayOfWeek = (value: string) => new Date(`${value}T00:00:00Z`).getUTCDay()
+const formatMinutes = (minutes: number) => minutes > 0 ? `${minutes} phút` : '0 phút'
+
+function dailyWorkUnits(row: AttendanceRecord): number {
+  const weekday = dayOfWeek(row.attendance_date)
+  if (weekday === 0 || row.status !== 'completed' || !row.departed_at) return 0
+  const saturday = weekday === 6
+  const late = calculateLateMinutesForRow(row.attendance_date, row.arrived_at)
+  const early = calculateEarlyLeaveMinutesForRow(
+    row.attendance_date,
+    row.departed_at,
+    saturday ? DEFAULT_SATURDAY_END : DEFAULT_WORKDAY_END,
+  )
+  return Math.max(0, (saturday ? 240 : 480) - late - early) / 480
+}
 
 function rangeError(start: string, end: string) {
   if (!validDay(start) || !validDay(end)) return 'Chọn đủ ngày bắt đầu và ngày kết thúc.'
@@ -313,6 +336,9 @@ export function PersonalAttendanceWorkspace({
                   <TableHeader>Giờ vào</TableHeader>
                   <TableHeader>Giờ ra</TableHeader>
                   <TableHeader>Tổng giờ</TableHeader>
+                  <TableHeader>Đi muộn</TableHeader>
+                  <TableHeader>Về sớm</TableHeader>
+                  <TableHeader>Số công</TableHeader>
                   <TableHeader>Ghi chú</TableHeader>
                 </TableRow>
               </TableHead>
@@ -323,6 +349,9 @@ export function PersonalAttendanceWorkspace({
                     <TableCell data-label="Giờ vào"><time dateTime={row.arrived_at}>{formatTime(row.arrived_at)}</time></TableCell>
                     <TableCell data-label="Giờ ra">{row.departed_at ? <time dateTime={row.departed_at}>{formatTime(row.departed_at)}</time> : '—'}</TableCell>
                     <TableCell data-label="Tổng giờ"><span className="history-duration">{formatElapsedHoursVi(row.arrived_at, row.departed_at)}</span></TableCell>
+                    <TableCell data-label="Đi muộn">{dayOfWeek(row.attendance_date) === 0 ? '—' : formatMinutes(calculateLateMinutesForRow(row.attendance_date, row.arrived_at))}</TableCell>
+                    <TableCell data-label="Về sớm">{dayOfWeek(row.attendance_date) === 0 || !row.departed_at ? '—' : formatMinutes(calculateEarlyLeaveMinutesForRow(row.attendance_date, row.departed_at, dayOfWeek(row.attendance_date) === 6 ? DEFAULT_SATURDAY_END : DEFAULT_WORKDAY_END))}</TableCell>
+                    <TableCell data-label="Số công">{formatWorkUnitsVi(dailyWorkUnits(row))}</TableCell>
                     <TableCell data-label="Ghi chú">
                       <div className="history-note-tags">
                         {describeAttendanceRecordNote(row, current).map(tag => (

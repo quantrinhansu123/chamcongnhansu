@@ -519,12 +519,12 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
       const camera = document.querySelector('.identify-camera')?.getBoundingClientRect()
       const detail = document.querySelector('.identify-detail')?.getBoundingClientRect()
       const frame = document.querySelector('.identify-camera .camera-frame')?.getBoundingClientRect()
-      const viewBtn = document.querySelector('.kiosk-action-view')?.getBoundingClientRect()
+      const waiting = document.querySelector('.kiosk-waiting-panel')?.getBoundingClientRect()
       const guide = document.querySelector('.camera-guide')?.getBoundingClientRect()
-      return { camera, detail, frame, viewBtn, guide }
+      return { camera, detail, frame, waiting, guide }
     })
-    assert.ok(idleGeometry.camera && idleGeometry.detail && idleGeometry.frame && idleGeometry.viewBtn && idleGeometry.guide)
-    assert.ok(idleGeometry.camera.right <= idleGeometry.detail.left + 1, 'camera column should sit left of right queue on 1440px')
+    assert.ok(idleGeometry.camera && idleGeometry.detail && idleGeometry.frame && idleGeometry.waiting && idleGeometry.guide)
+    assert.ok(idleGeometry.camera.right <= idleGeometry.detail.left + 1, 'camera column should sit left of right panel on 1440px')
     assert.ok(idleGeometry.guide.top >= idleGeometry.frame.bottom - 1, 'camera guide should appear below camera frame')
     await page.screenshot({ path: 'node_modules/.cache/personal-summary-preview/attendance-idle-1440.png', fullPage: true })
     await page.setViewportSize({ width: 390, height: 844 })
@@ -532,12 +532,11 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
     await page.screenshot({ path: 'node_modules/.cache/personal-summary-preview/attendance-idle-390.png', fullPage: true })
     await page.setViewportSize({ width: 1440, height: 1000 })
 
-    // 2. Identify employee automatically via 24/24 camera, then click 'Xem' to open personal workspace modal.
+    // 2. Identify employee automatically via 24/24 camera; personal workspace appears inline on the right.
     const expectedInitialUnits = today !== currentFirst ? firstWorkUnit : 0
     const expectedCurrentSummary = buildSummaryPayload(currentMonth)
     allowIdentify = true
-    await page.locator('.face-queue-card').first().waitFor({ timeout: 15_000 })
-    await page.locator('.kiosk-action-view').click()
+    await page.locator('#personal-name').waitFor({ timeout: 15_000 })
     await page.locator('.personal-summary-card').waitFor()
     await page.locator('.personal-metric-value').first().waitFor()
     await page.getByText(`${formatUnitsVi(expectedInitialUnits)} công`, { exact: true }).waitFor()
@@ -550,7 +549,7 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
 
     await page.locator('.personal-records-table tbody tr').first().waitFor()
     const historyHeaders = await page.locator('.personal-records-table thead th').allInnerTexts()
-    assert.deepEqual(historyHeaders, ['Ngày', 'Giờ vào', 'Giờ ra', 'Tổng giờ', 'Ghi chú'])
+    assert.deepEqual(historyHeaders, ['Ngày', 'Giờ vào', 'Giờ ra', 'Tổng giờ', 'Đi muộn', 'Về sớm', 'Số công', 'Ghi chú'])
 
     const todayRowInitial = page.locator('.personal-records-table tbody tr', { hasText: formatDayVi(today) })
     assert.equal(await todayRowInitial.locator('.history-duration').innerText(), '—')
@@ -782,23 +781,21 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
       })
     }
 
-    // 9. Explicit Thoát button closes personal summary modal cleanly.
+    // 9. Explicit Thoát button closes personal detail panel cleanly.
     await page.setViewportSize({ width: 1440, height: 1000 })
     await page.evaluate(() => {
-      const modalBody = document.querySelector('.personal-detail-modal .cds--modal-content')
-      if (modalBody) modalBody.scrollTop = 0
+      const panel = document.querySelector('.kiosk-personal-aside')
+      if (panel) panel.scrollTop = 0
     })
-    const thoatBtn = page.locator('.personal-detail-modal').getByRole('button', { name: 'Thoát', exact: true })
+    const thoatBtn = page.locator('.kiosk-personal-aside').getByRole('button', { name: 'Thoát', exact: true })
     await thoatBtn.click()
-    await page.locator('.personal-detail-modal #personal-name').waitFor({ state: 'hidden' })
+    await page.locator('#personal-name').waitFor({ state: 'hidden' })
     assert.equal(await page.locator('.personal-summary-card').count(), 0)
 
     // 10. 401 personal_session_expired clears session cleanly.
     activeToken = 'tok-emp-002'
     forceExpiredSession = true
-    await page.locator('.face-queue-remove button').click()
-    await page.locator('.face-queue-card').first().waitFor({ timeout: 15_000 })
-    await page.locator('.kiosk-action-view').click()
+    await page.locator('#personal-name').waitFor({ timeout: 15_000 })
     await page.getByText('Phiên cá nhân đã kết thúc', { exact: true }).waitFor()
     await page.getByText('Phiên nhận diện đã hết hạn. Vui lòng quét khuôn mặt lại.', { exact: true }).waitFor()
     assert.equal(await page.locator('.personal-summary-card').count(), 0)
@@ -1129,12 +1126,10 @@ test('opens directly into kiosk view without login, enforces small admin auth fl
     assert.equal(await page.evaluate(() => sessionStorage.getItem('attendly.access-key')), null)
 
     const employeeCallsBeforeKioskIdentify = employeeAuthCalls.length
-    await page.locator('.face-queue-card').first().waitFor({ timeout: 15_000 })
-    await page.locator('.kiosk-action-view').click()
-    await page.locator('#personal-name').waitFor()
+    await page.locator('#personal-name').waitFor({ timeout: 15_000 })
     assert.equal(await page.locator('#personal-name').innerText(), 'Xin chào, Nguyễn Thị Minh Anh')
-    await page.locator('.personal-detail-modal').getByRole('button', { name: 'Thoát', exact: true }).click()
-    await page.locator('.personal-detail-modal #personal-name').waitFor({ state: 'hidden' })
+    await page.locator('.kiosk-personal-aside').getByRole('button', { name: 'Thoát', exact: true }).click()
+    await page.locator('#personal-name').waitFor({ state: 'hidden' })
 
     assert.equal(employeeAuthCalls.length, employeeCallsBeforeKioskIdentify)
     assert.deepEqual(employeeForbiddenCalls, [])

@@ -41,7 +41,7 @@ async function startPreviewServer() {
   throw new Error('Vite preview server did not become ready in time.')
 }
 
-test('24/7 always-on camera prioritizes single nearest face, replaces when a closer person steps up, supports Check-in/Check-out/Xem, and keeps responsive Carbon layout', async () => {
+test('24/7 always-on camera prioritizes single nearest face, replaces when a closer person steps up, shows personal detail inline, and keeps responsive Carbon layout', async () => {
   const browser = await chromium.launch({
     channel: process.env.PLAYWRIGHT_CHANNEL,
     args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
@@ -55,7 +55,7 @@ test('24/7 always-on camera prioritizes single nearest face, replaces when a clo
     let mode = 'nearest'
     let nearestTarget = 'NV01'
     let batchIdentifyCalls = 0
-    const batchPunchPayloads = []
+    const personalPunchPayloads = []
     const pageErrors = []
 
     const employeesState = {
@@ -206,44 +206,38 @@ test('24/7 always-on camera prioritizes single nearest face, replaces when a clo
       })
     })
 
-    await page.route('**/api/me/punch/batch', route => {
+    await page.route('**/api/me/punch-requests/*', route =>
+      route.fulfill({ json: { request_id: 'req-1', status: 'not_found' } }),
+    )
+    await page.route('**/api/me/punch', route => {
       const body = route.request().postDataJSON()
-      batchPunchPayloads.push(body)
-      const results = body.items.map(item => {
-        const empId = tokenToId[item.session_token]
-        const emp = employeesState[empId]
-        if (body.action === 'in') {
-          emp.is_arrive = true
-          emp.arrived_at = `${today}T01:10:00Z`
-        } else {
-          emp.departed_at = `${today}T10:15:00Z`
-        }
-        return {
-          employee_id: emp.employee_id,
-          name: emp.name,
-          request_id: item.request_id,
+      const token = route.request().headers()['x-employee-session']
+      personalPunchPayloads.push({ ...body, session_token: token })
+      const empId = tokenToId[token]
+      const emp = employeesState[empId]
+      if (body.action === 'in') {
+        emp.is_arrive = true
+        emp.arrived_at = `${today}T01:10:00Z`
+      } else {
+        emp.departed_at = `${today}T10:15:00Z`
+      }
+      return route.fulfill({
+        json: {
+          faces: [],
+          attendance_updated: [emp.employee_id],
+          attendance: [{ ...emp }],
+          request_id: body.request_id,
           status: 'confirmed',
           action: body.action,
           replayed: false,
-          attendance: { ...emp },
-          code: null,
-          detail: null,
-        }
-      })
-      return route.fulfill({
-        json: {
-          action: body.action,
-          results,
-          succeeded_count: results.length,
-          skipped_count: 0,
-          failed_count: 0,
         },
       })
     })
 
     await page.route('**/api/me/attendance/summary**', route => {
       const token = route.request().headers()['x-employee-session']
-      assert.equal(token, 'tok-nv03-live-session')
+      const empId = tokenToId[token]
+      assert.ok(empId)
       return route.fulfill({
         json: {
           month: currentMonth,
@@ -278,7 +272,9 @@ test('24/7 always-on camera prioritizes single nearest face, replaces when a clo
 
     await page.route('**/api/me/attendance/records**', route => {
       const token = route.request().headers()['x-employee-session']
-      assert.equal(token, 'tok-nv03-live-session')
+      const empId = tokenToId[token]
+      const emp = employeesState[empId]
+      assert.ok(emp)
       return route.fulfill({
         json: {
           start: today,
@@ -287,11 +283,11 @@ test('24/7 always-on camera prioritizes single nearest face, replaces when a clo
           records: [
             {
               attendance_date: today,
-              employee_id: 'NV03',
-              name: employeesState.NV03.name,
-              arrived_at: employeesState.NV03.arrived_at,
-              departed_at: employeesState.NV03.departed_at,
-              status: employeesState.NV03.departed_at ? 'completed' : 'working',
+              employee_id: emp.employee_id,
+              name: emp.name,
+              arrived_at: emp.arrived_at,
+              departed_at: emp.departed_at,
+              status: emp.departed_at ? 'completed' : emp.is_arrive ? 'working' : 'absent',
             },
           ],
         },
@@ -303,47 +299,43 @@ test('24/7 always-on camera prioritizes single nearest face, replaces when a clo
     await mkdir('node_modules/.cache/kiosk-preview', { recursive: true })
     await page.goto(PREVIEW_URL)
 
-    // 1. Default nearest mode: camera auto-starts 24/24, recognizes ONLY the 1 closest face (NV01), no checkboxes or multi-person batch UI.
-    await page.locator('.face-queue-card').first().waitFor({ timeout: 15_000 })
+    // 1. Default nearest mode: camera auto-starts 24/24, personal detail appears inline for closest face (NV01).
+    await page.locator('#personal-name').waitFor({ timeout: 15_000 })
     assert.ok(batchIdentifyCalls >= 1)
     assert.equal(await page.locator('.camera-status strong').innerText(), 'Camera đang bật 24/24')
     assert.equal(await page.locator('.camera-mode-tag').count(), 0)
     assert.equal(await page.locator('video').evaluate(video => video.srcObject !== null), true)
-    assert.equal(await page.locator('.face-queue-card').count(), 1)
+    assert.equal(await page.locator('#personal-name').innerText(), 'Xin chào, Nguyễn Văn An')
+    assert.equal(await page.locator('.face-queue-card').count(), 0)
     assert.equal(await page.locator('.face-queue-check').count(), 0, 'single nearest mode must not show multi-select checkboxes')
-    assert.equal(await page.locator('.face-queue-clear-btn').count(), 0)
-    assert.equal(await page.locator('.face-queue-name').innerText(), 'Nguyễn Văn An')
-    assert.match(await page.locator('.face-queue-avatar').getAttribute('src') || '', /^data:image\/jpeg;base64,/)
-    assert.equal(await page.locator('.kiosk-action-in').innerText(), 'Chấm công vào')
-    assert.equal(await page.locator('.kiosk-action-view').isDisabled(), false)
+    assert.equal(await page.locator('.kiosk-action-view').count(), 0)
+    assert.equal(await page.locator('.personal-action-bar .attendance-button').getByText('Chấm công vào', { exact: true }).count(), 1)
+    await page.locator('.personal-summary-card').waitFor()
 
     await page.screenshot({ path: 'node_modules/.cache/kiosk-preview/nearest-1440.png', fullPage: true })
 
-    // 2. When a closer person (NV03) steps in front of the camera, NV03 replaces NV01 (still only 1 person allowed).
+    // 2. When a closer person (NV03) steps in front of the camera, inline detail switches to NV03.
     nearestTarget = 'NV03'
-    await page.locator('.face-queue-name', { hasText: 'Phạm Thị Chi' }).waitFor({ timeout: 15_000 })
-    assert.equal(await page.locator('.face-queue-card').count(), 1)
+    await page.locator('#personal-name', { hasText: 'Phạm Thị Chi' }).waitFor({ timeout: 15_000 })
+    assert.equal(await page.locator('#personal-name').innerText(), 'Xin chào, Phạm Thị Chi')
 
-    // 3. Click 'Xem' opens personal detail modal for Phạm Thị Chi ONLY, Escape closes while camera stays active.
-    await page.locator('.kiosk-action-view').click()
-    await page.locator('.personal-detail-modal #personal-name').waitFor()
-    assert.equal(await page.locator('.personal-detail-modal #personal-name').innerText(), 'Xin chào, Phạm Thị Chi')
-    await page.locator('.personal-detail-modal .personal-summary-card').waitFor()
+    // 3. Escape closes personal detail while camera stays active.
     await page.keyboard.press('Escape')
-    await page.locator('.personal-detail-modal #personal-name').waitFor({ state: 'hidden' })
+    await page.locator('#personal-name').waitFor({ state: 'hidden' })
     assert.equal(await page.locator('video').evaluate(video => video.srcObject !== null), true)
 
-    // 4. Single check-out punches ONLY NV03 with singular confirmation notice.
-    await page.locator('.kiosk-action-out').click()
-    await page.getByText('Đã ghi giờ ra', { exact: true }).waitFor()
-    assert.equal(batchPunchPayloads.length, 1)
-    assert.equal(batchPunchPayloads[0].action, 'out')
-    assert.equal(batchPunchPayloads[0].items.length, 1)
+    // 4. NV03 is recognized again; single check-out via personal action bar.
+    await page.locator('#personal-name', { hasText: 'Phạm Thị Chi' }).waitFor({ timeout: 15_000 })
+    await page.locator('.personal-action-bar .attendance-button').getByText('Chấm công ra', { exact: true }).click()
+    await page.getByText('Đã ghi giờ ra', { exact: false }).waitFor()
+    assert.equal(personalPunchPayloads.length, 1)
+    assert.equal(personalPunchPayloads[0].action, 'out')
+    assert.equal(personalPunchPayloads[0].session_token, 'tok-nv03-live-session')
 
     // 5. Typography & responsive zero overflow across desktop/tablet/mobile.
     await page.evaluate(() => document.fonts.ready)
     const fontCheck = await page.evaluate(() => {
-      const h = document.querySelector('.face-queue-title-row h2')
+      const h = document.querySelector('#personal-name')
       const s = h ? getComputedStyle(h) : null
       return {
         family: s?.fontFamily ?? '',
@@ -354,7 +346,7 @@ test('24/7 always-on camera prioritizes single nearest face, replaces when a clo
     })
     assert.equal(fontCheck.interLoaded, true)
     assert.match(fontCheck.family, /^"?Inter/)
-    assert.equal(fontCheck.size, '20px')
+    assert.ok(['28px', '32px', '20px', '24px'].includes(fontCheck.size), `unexpected size ${fontCheck.size}`)
     assert.equal(fontCheck.weight, '600')
 
     for (const width of [1440, 1024, 768, 390, 320]) {

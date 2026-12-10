@@ -195,7 +195,7 @@
   padding: var(--cds-spacing-05);
   background: var(--cds-background);
 }
-.page-grid { max-width: 1440px; margin: 0 auto; width: 100%; padding-inline: 0; }
+.page-grid { max-width: none; margin-inline: 0; width: 100%; padding-inline: 0; }
 .page-grid > .cds--css-grid-column { margin-inline: 0; }
 .attendance-page-head {
   display: flex;
@@ -495,7 +495,7 @@
 /* 24/7 Kiosk Camera + Right-side Vertical Recognized Face Queue (Carbon + Green primary) */
 .kiosk-identify-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.7fr) minmax(320px, 420px);
+  grid-template-columns: minmax(0, 0.9fr) minmax(340px, 1.1fr);
   gap: var(--cds-spacing-06);
   align-items: start;
 }
@@ -614,6 +614,28 @@
 
 .kiosk-queue-aside {
   min-width: 0;
+}
+.kiosk-personal-aside {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cds-spacing-04);
+  max-height: min(92vh, 56rem);
+  overflow: auto;
+  padding: var(--cds-spacing-05);
+  border: 1px solid var(--line);
+  border-top: 3px solid #198038;
+  background: #ffffff;
+}
+.kiosk-personal-aside .cds--inline-notification {
+  max-width: none;
+  width: 100%;
+  margin: 0;
+}
+.kiosk-waiting-panel {
+  padding: var(--cds-spacing-05);
+  border: 1px solid var(--line);
+  border-top: 3px solid #198038;
+  background: #ffffff;
 }
 .face-queue-panel {
   display: flex;
@@ -818,9 +840,6 @@
   justify-content: center;
   padding-inline: var(--cds-spacing-04);
 }
-.face-queue-actions .kiosk-action-view {
-  grid-column: 1 / -1;
-}
 .kiosk-btn-green.cds--btn--primary:not(:disabled) {
   background-color: #198038;
   border-color: #198038;
@@ -846,42 +865,21 @@
   background-color: #194227;
   border-color: #194227;
 }
-.kiosk-action-view.cds--btn--tertiary:not(:disabled) {
+.face-queue-actions .kiosk-action-exit {
+  grid-column: 1 / -1;
+}
+.kiosk-action-exit.cds--btn--tertiary:not(:disabled) {
   border-color: #198038;
   color: #0e6027;
-  gap: var(--cds-spacing-03);
 }
-.kiosk-action-view.cds--btn--tertiary {
-  gap: var(--cds-spacing-03);
-}
-.kiosk-action-view.cds--btn--tertiary .cds--btn__icon {
-  position: static;
-  margin-left: 0;
-}
-.kiosk-action-view.cds--btn--tertiary:hover:not(:disabled) {
+.kiosk-action-exit.cds--btn--tertiary:hover:not(:disabled) {
   background-color: #198038;
   border-color: #198038;
   color: #ffffff;
 }
-.kiosk-action-view.cds--btn--tertiary:hover:not(:disabled) svg {
-  fill: #ffffff;
-}
 .face-queue-action-hint {
   margin: 0;
   color: var(--muted);
-}
-
-.personal-detail-modal .cds--modal-container {
-  max-width: 1040px;
-}
-.personal-detail-modal .cds--modal-header {
-  border-bottom: 1px solid var(--line);
-  margin-bottom: 0;
-  padding-bottom: var(--cds-spacing-04);
-}
-.personal-detail-modal .cds--modal-content {
-  padding-top: var(--cds-spacing-05);
-  padding-bottom: var(--cds-spacing-06);
 }
 
 @media (max-width: 1055px) {

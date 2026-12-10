@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button, ComposedModal, InlineNotification, ModalBody, ModalHeader } from '@carbon/react'
+import { Button, InlineNotification } from '@carbon/react'
 import { getIdentifyStatus, logoutPersonalSession, submitBatchPunch } from '../services/api'
 import type {
   EmployeeAttendance,
@@ -19,7 +19,7 @@ const ZONE = 'Asia/Ho_Chi_Minh'
 const MAX_QUEUE_SIZE = 6
 const POST_PUNCH_COOLDOWN_MS = 25_000
 const POST_PUNCH_DISMISS_MS = 8_000
-const VIEW_MODAL_IDLE_CLOSE_MS = 45_000
+const PERSONAL_IDLE_CLOSE_MS = 45_000
 
 const formatTime = (value: string | null) =>
   value
@@ -37,19 +37,17 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
   const [statusError, setStatusError] = useState<string | null>(null)
   const [queue, setQueue] = useState<RecognizedQueueItem[]>([])
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null)
-  const [viewingEmployeeId, setViewingEmployeeId] = useState<string | null>(null)
   const [punchingAction, setPunchingAction] = useState<PunchAction | null>(null)
   const [batchNotice, setBatchNotice] = useState<BatchNotice | null>(null)
 
   const queueRef = useRef<RecognizedQueueItem[]>([])
-  const viewingIdRef = useRef<string | null>(null)
+  const activePersonalIdRef = useRef<string | null>(null)
   const cooldownUntilRef = useRef<Map<string, number>>(new Map())
   const dismissTimersRef = useRef<Map<string, number>>(new Map())
   const pendingIntentRef = useRef<Map<string, { id: string; action: PunchAction }>>(new Map())
   const punchAbortRef = useRef<AbortController | null>(null)
 
   useEffect(() => { queueRef.current = queue }, [queue])
-  useEffect(() => { viewingIdRef.current = viewingEmployeeId }, [viewingEmployeeId])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -94,9 +92,6 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
       })
       return next
     })
-    if (viewingIdRef.current === employeeId) {
-      setViewingEmployeeId(null)
-    }
     if (revokeToken && target?.sessionToken) {
       void logoutPersonalSession(target.sessionToken)
     }
@@ -106,7 +101,6 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
     clearDismissTimer(employeeId)
     const timer = window.setTimeout(() => {
       dismissTimersRef.current.delete(employeeId)
-      if (viewingIdRef.current === employeeId) return
       removeQueueItem(employeeId, true)
     }, POST_PUNCH_DISMISS_MS)
     dismissTimersRef.current.set(employeeId, timer)
@@ -122,7 +116,6 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
     people: IdentifiedPerson[],
     thumbnails: Map<string, string | null>,
   ) => {
-    if (viewingIdRef.current !== null) return
     const now = Date.now()
     setQueue(prev => {
       if (singleMode) {
@@ -232,7 +225,7 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
     autoStart: true,
     mode,
     maxFaces,
-    paused: viewingEmployeeId !== null,
+    paused: false,
     onBatchIdentified: handleBatchIdentified,
   })
 
@@ -253,10 +246,9 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
   useEffect(() => {
     const timers = dismissTimersRef.current
     const onExpired = () => {
-      const activeView = viewingIdRef.current
-      if (activeView) {
-        setViewingEmployeeId(null)
-        removeQueueItem(activeView, false)
+      const activeId = activePersonalIdRef.current
+      if (activeId) {
+        removeQueueItem(activeId, false)
         setBatchNotice({
           kind: 'info',
           title: 'Phiên cá nhân đã hết hạn',
@@ -278,32 +270,6 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
     }
   }, [removeQueueItem])
 
-  // Auto-close the personal detail ("Xem") modal after 45s of inactivity for shared kiosk privacy,
-  // and always support Escape to close cleanly regardless of inner focus target.
-  useEffect(() => {
-    if (!viewingEmployeeId) return
-    let timer = window.setTimeout(() => setViewingEmployeeId(null), VIEW_MODAL_IDLE_CLOSE_MS)
-    const resetTimer = () => {
-      window.clearTimeout(timer)
-      timer = window.setTimeout(() => setViewingEmployeeId(null), VIEW_MODAL_IDLE_CLOSE_MS)
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setViewingEmployeeId(null)
-        return
-      }
-      resetTimer()
-    }
-    const pointerEvents: Array<keyof WindowEventMap> = ['pointerdown', 'scroll', 'touchstart']
-    pointerEvents.forEach(eventName => window.addEventListener(eventName, resetTimer, { passive: true }))
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.clearTimeout(timer)
-      pointerEvents.forEach(eventName => window.removeEventListener(eventName, resetTimer))
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [viewingEmployeeId])
-
   const handleToggleCheck = useCallback((employeeId: string) => {
     setQueue(prev => prev.map(item => (item.employeeId === employeeId ? { ...item, checked: !item.checked } : item)))
   }, [])
@@ -319,7 +285,6 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
     }
     setQueue([])
     setSelectedEmployeeId(null)
-    setViewingEmployeeId(null)
     setBatchNotice(null)
   }, [])
 
@@ -471,26 +436,24 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
     }
   }, [punchingAction, removeQueueItem, scheduleAutoDismiss, singleMode])
 
-  const handleViewSelected = useCallback(() => {
-    if (!selectedEmployeeId) return
-    const exists = queueRef.current.some(item => item.employeeId === selectedEmployeeId)
-    if (!exists) return
-    clearDismissTimer(selectedEmployeeId)
-    setViewingEmployeeId(selectedEmployeeId)
-  }, [clearDismissTimer, selectedEmployeeId])
-
-  const viewingItem = viewingEmployeeId
-    ? queue.find(item => item.employeeId === viewingEmployeeId) ?? null
-    : null
-  const viewingSession: PersonalSession | null = viewingItem
+  const activePersonalItem = singleMode
+    ? (queue[0] ?? null)
+    : (selectedEmployeeId
+      ? queue.find(item => item.employeeId === selectedEmployeeId) ?? null
+      : null)
+  const personalSession: PersonalSession | null = activePersonalItem
     ? {
-      token: viewingItem.sessionToken,
-      employee: viewingItem.employee,
-      expiresAt: viewingItem.expiresAt,
+      token: activePersonalItem.sessionToken,
+      employee: activePersonalItem.employee,
+      expiresAt: activePersonalItem.expiresAt,
     }
     : null
 
-  const handleViewingSessionUpdated = useCallback((updatedEmployee: EmployeeAttendance) => {
+  useEffect(() => {
+    activePersonalIdRef.current = personalSession?.employee.employee_id ?? null
+  }, [personalSession?.employee.employee_id])
+
+  const handlePersonalSessionUpdated = useCallback((updatedEmployee: EmployeeAttendance) => {
     const now = Date.now()
     cooldownUntilRef.current.set(updatedEmployee.employee_id, now + POST_PUNCH_COOLDOWN_MS)
     setQueue(prev =>
@@ -506,18 +469,53 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
     )
   }, [])
 
-  const closeViewingModal = useCallback((message?: string) => {
-    const activeId = viewingIdRef.current
-    setViewingEmployeeId(null)
-    if (message && activeId) {
-      removeQueueItem(activeId, false)
+  const endPersonalSession = useCallback((message?: string) => {
+    const activeId = activePersonalIdRef.current
+    if (!activeId) return
+    clearDismissTimer(activeId)
+    removeQueueItem(activeId, true)
+    setSelectedEmployeeId(current => (current === activeId ? null : current))
+    if (message) {
       setBatchNotice({
         kind: 'info',
         title: 'Phiên cá nhân đã kết thúc',
         subtitle: message,
       })
+    } else {
+      setBatchNotice(null)
     }
-  }, [removeQueueItem])
+  }, [clearDismissTimer, removeQueueItem])
+
+  const activePersonalEmployeeId = personalSession?.employee.employee_id ?? null
+
+  // Auto-dismiss personal detail after idle time for shared kiosk privacy; Escape also closes.
+  useEffect(() => {
+    if (!activePersonalEmployeeId) return
+    const dismiss = () => endPersonalSession()
+    let timer = window.setTimeout(dismiss, PERSONAL_IDLE_CLOSE_MS)
+    const resetTimer = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(dismiss, PERSONAL_IDLE_CLOSE_MS)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        dismiss()
+        return
+      }
+      resetTimer()
+    }
+    const pointerEvents: Array<keyof WindowEventMap> = ['pointerdown', 'scroll', 'touchstart']
+    pointerEvents.forEach(eventName => window.addEventListener(eventName, resetTimer, { passive: true }))
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.clearTimeout(timer)
+      pointerEvents.forEach(eventName => window.removeEventListener(eventName, resetTimer))
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [activePersonalEmployeeId, endPersonalSession])
+
+  const showPersonalPanel = personalSession !== null
+  const showMultiQueue = !singleMode && !showPersonalPanel
 
   return (
     <section className="panel attendance-panel" aria-labelledby="page-title">
@@ -553,7 +551,7 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
         </div>
       ) : null}
 
-      <div className="identify-layout kiosk-identify-layout">
+      <div className={`identify-layout kiosk-identify-layout${showPersonalPanel ? ' has-session' : ''}`}>
         <div className="identify-camera">
           <CameraView
             videoRef={camera.videoRef}
@@ -574,51 +572,66 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
           />
         </div>
 
-        <aside className="identify-detail kiosk-queue-aside" aria-label="Danh sách khuôn mặt vừa nhận diện">
-          <RecognizedFaceQueue
-            items={queue}
-            selectedEmployeeId={selectedEmployeeId}
-            punchingAction={punchingAction}
-            batchNotice={batchNotice}
-            singleMode={singleMode}
-            onSelectCard={setSelectedEmployeeId}
-            onToggleCheck={handleToggleCheck}
-            onRemoveItem={empId => {
-              cooldownUntilRef.current.delete(empId)
-              removeQueueItem(empId, true)
-            }}
-            onClearAll={handleClearAll}
-            onPunchIn={() => void handleBatchPunch('in')}
-            onPunchOut={() => void handleBatchPunch('out')}
-            onViewSelected={handleViewSelected}
-          />
+        <aside
+          className="identify-detail kiosk-queue-aside"
+          aria-label={showPersonalPanel ? 'Chi tiết chấm công cá nhân' : 'Danh sách khuôn mặt vừa nhận diện'}
+        >
+          {showPersonalPanel && personalSession ? (
+            <div className="kiosk-personal-aside">
+              {batchNotice ? (
+                <InlineNotification
+                  kind={batchNotice.kind}
+                  role={batchNotice.kind === 'error' ? 'alert' : 'status'}
+                  title={batchNotice.title}
+                  subtitle={batchNotice.subtitle}
+                  hideCloseButton
+                  lowContrast
+                />
+              ) : null}
+              <PersonalAttendanceWorkspace
+                key={personalSession.employee.employee_id}
+                session={personalSession}
+                onSessionUpdated={handlePersonalSessionUpdated}
+                onEndSession={endPersonalSession}
+              />
+            </div>
+          ) : showMultiQueue ? (
+            <RecognizedFaceQueue
+              items={queue}
+              selectedEmployeeId={selectedEmployeeId}
+              punchingAction={punchingAction}
+              batchNotice={batchNotice}
+              singleMode={false}
+              onSelectCard={setSelectedEmployeeId}
+              onToggleCheck={handleToggleCheck}
+              onRemoveItem={empId => {
+                cooldownUntilRef.current.delete(empId)
+                removeQueueItem(empId, true)
+              }}
+              onClearAll={handleClearAll}
+              onPunchIn={() => void handleBatchPunch('in')}
+              onPunchOut={() => void handleBatchPunch('out')}
+            />
+          ) : (
+            <div className="identify-detail-empty face-queue-empty kiosk-waiting-panel">
+              <h3>Đang chờ nhận diện khuôn mặt</h3>
+              <p>
+                Camera đang bật tự động. Đưa khuôn mặt lại gần camera để xem chi tiết chấm công và bấm Chấm công vào hoặc Chấm công ra ở bên phải.
+              </p>
+              {batchNotice ? (
+                <InlineNotification
+                  kind={batchNotice.kind}
+                  role={batchNotice.kind === 'error' ? 'alert' : 'status'}
+                  title={batchNotice.title}
+                  subtitle={batchNotice.subtitle}
+                  hideCloseButton
+                  lowContrast
+                />
+              ) : null}
+            </div>
+          )}
         </aside>
       </div>
-
-      <ComposedModal
-        open={viewingSession !== null}
-        size="lg"
-        className="personal-detail-modal"
-        selectorPrimaryFocus="#personal-name"
-        onClose={() => closeViewingModal()}
-        preventCloseOnClickOutside={false}
-      >
-        <ModalHeader
-          label={viewingSession ? `Mã nhân viên: ${viewingSession.employee.employee_id}` : ''}
-          title={viewingSession ? `Chi tiết chấm công — ${viewingSession.employee.name}` : 'Chi tiết chấm công'}
-          iconDescription="Đóng cửa sổ chi tiết"
-        />
-        <ModalBody>
-          {viewingSession ? (
-            <PersonalAttendanceWorkspace
-              key={viewingSession.token}
-              session={viewingSession}
-              onSessionUpdated={handleViewingSessionUpdated}
-              onEndSession={closeViewingModal}
-            />
-          ) : null}
-        </ModalBody>
-      </ComposedModal>
     </section>
   )
 }
