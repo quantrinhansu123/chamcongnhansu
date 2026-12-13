@@ -92,6 +92,7 @@ export function useCameraRecognition({
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null)
   const userPausedRef = useRef(false)
   const reconnectTimerRef = useRef<number | null>(null)
+  const visibilityCheckTimerRef = useRef<number | null>(null)
   const reconnectBackoffRef = useRef(2500)
   const delayRef = useRef(450)
   const lastServerCallRef = useRef(0)
@@ -537,23 +538,59 @@ export function useCameraRecognition({
   // Re-acquire WakeLock and recover stream when tab returns to foreground.
   useEffect(() => {
     const onVisibility = () => {
-      if (!document.hidden && !userPausedRef.current && recognitionEnabled) {
-        if (streamRef.current?.active) {
-          void acquireWakeLock()
-        } else if (autoStart && cameraStateRef.current !== 'permission-denied' && cameraStateRef.current !== 'requesting') {
+      if (document.hidden) {
+        if (visibilityCheckTimerRef.current !== null) {
+          window.clearTimeout(visibilityCheckTimerRef.current)
+          visibilityCheckTimerRef.current = null
+        }
+        return
+      }
+      if (userPausedRef.current || !recognitionEnabled || !autoStart) return
+
+      const stream = streamRef.current
+      if (!stream?.active) {
+        if (cameraStateRef.current !== 'permission-denied' && cameraStateRef.current !== 'requesting') {
           void startCameraRef.current()
         }
+        return
       }
+
+      void acquireWakeLock()
+      if (visibilityCheckTimerRef.current !== null) window.clearTimeout(visibilityCheckTimerRef.current)
+      const video = videoRef.current
+      const frameAtResume = video?.currentTime ?? 0
+      visibilityCheckTimerRef.current = window.setTimeout(() => {
+        visibilityCheckTimerRef.current = null
+        if (document.hidden || userPausedRef.current || !recognitionEnabled || streamRef.current !== stream) return
+        if (cameraStateRef.current === 'requesting') return
+
+        const resumedVideo = videoRef.current
+        const track = stream.getVideoTracks()[0]
+        const frameAdvanced = Boolean(resumedVideo && resumedVideo.currentTime > frameAtResume)
+        const videoReady = Boolean(
+          resumedVideo &&
+          !resumedVideo.paused &&
+          resumedVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA,
+        )
+        if (!stream.active || track?.readyState !== 'live' || track.muted || !videoReady || !frameAdvanced) {
+          void startCameraRef.current()
+        }
+      }, 1200)
     }
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       document.removeEventListener('visibilitychange', onVisibility)
+      if (visibilityCheckTimerRef.current !== null) {
+        window.clearTimeout(visibilityCheckTimerRef.current)
+        visibilityCheckTimerRef.current = null
+      }
     }
   }, [acquireWakeLock, autoStart, recognitionEnabled])
 
   // Release camera stream and timers only on component unmount.
   useEffect(() => () => {
     clearReconnectTimer()
+    if (visibilityCheckTimerRef.current !== null) window.clearTimeout(visibilityCheckTimerRef.current)
     generationRef.current += 1
     activeRequestRef.current?.abort()
     activeRequestRef.current = null
