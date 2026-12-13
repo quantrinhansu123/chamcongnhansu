@@ -14,6 +14,7 @@ import type { EmployeeAttendance, Session } from './types/face'
 import './App.css'
 
 type ActiveTab = 'enrollment' | 'attendance' | 'records' | 'personnel'
+const ATTENDANCE_PATH = '/cham_cong'
 
 const ADMIN_TABS: ActiveTab[] = ['attendance', 'records', 'enrollment', 'personnel']
 
@@ -50,6 +51,12 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
   const isAdmin = session.role === 'admin'
   const effectiveTab: ActiveTab = isAdmin ? activeTab : 'attendance'
   const title = TITLES[effectiveTab]
+
+  useEffect(() => {
+    if (window.location.pathname !== ATTENDANCE_PATH) {
+      window.history.replaceState(null, '', `${ATTENDANCE_PATH}${window.location.search}${window.location.hash}`)
+    }
+  }, [])
 
   useEffect(() => {
     if (!menuOpen) return
