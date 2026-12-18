@@ -201,7 +201,7 @@ export function PersonalAttendanceWorkspace({
         <div className="personal-greeting-row">
           <div className="personal-identity">
             <div className="personal-name-row">
-              <h2 id="personal-name" ref={headingRef} tabIndex={-1}>Xin chào, {employee.name}</h2>
+              <h2 id="personal-name" ref={headingRef} tabIndex={-1} title={`Xin chào, ${employee.name}`}>Xin chào, {employee.name}</h2>
               {checkedOut ? <Tag type="green" size="md">Đã ra ca</Tag>
                 : checkedIn ? <Tag type="cyan" size="md">Đang làm việc</Tag>
                   : <Tag type="gray" size="md">Chưa vào ca</Tag>}
@@ -229,6 +229,7 @@ export function PersonalAttendanceWorkspace({
         <div className="personal-action-bar" aria-describedby="personal-punch-hint">
           <Button
             className="attendance-button"
+            size="md"
             kind={!checkedIn ? 'primary' : 'secondary'}
             type="button"
             disabled={punching || checkedIn}
@@ -238,6 +239,7 @@ export function PersonalAttendanceWorkspace({
           </Button>
           <Button
             className="attendance-button"
+            size="md"
             kind={checkedIn && !checkedOut ? 'primary' : 'secondary'}
             type="button"
             disabled={punching || !checkedIn || checkedOut}
@@ -305,7 +307,6 @@ export function PersonalAttendanceWorkspace({
             invalid={!!invalid} invalidText={invalid} onChange={event => setEnd(event.target.value)} />
           <div className="records-actions">
             <Button kind="tertiary" size="md" type="button" onClick={() => quick(0)}>Hôm nay</Button>
-            <Button kind="tertiary" size="md" type="button" onClick={() => quick(6)}>7 ngày gần nhất</Button>
             <Button kind="tertiary" size="md" type="button" onClick={() => quick(29)}>30 ngày gần nhất</Button>
             <Button kind="primary" size="md" type="submit" disabled={!!invalid || busy}>Làm mới</Button>
           </div>
@@ -328,7 +329,7 @@ export function PersonalAttendanceWorkspace({
         ) : null}
 
         {records.length > 0 && !invalid ? (
-          <TableContainer className="records-table personal-records-table">
+          <TableContainer className="personal-records-table" role="region" aria-labelledby="personal-history-title" tabIndex={0}>
             <Table size="lg" aria-label="Lịch sử chấm công cá nhân">
               <TableHead>
                 <TableRow>

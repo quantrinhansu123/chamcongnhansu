@@ -728,11 +728,12 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
     assert.equal(await sundayRow.locator('.history-duration').innerText(), '2 giờ')
     assert.deepEqual(await sundayRow.locator('.history-note-tags .cds--tag').allInnerTexts(), ['Chủ nhật · Đã ra ca'])
 
-    await page.getByRole('button', { name: '7 ngày gần nhất', exact: true }).click()
+    assert.equal(await page.getByRole('button', { name: '7 ngày gần nhất', exact: true }).count(), 0)
+    await page.getByRole('button', { name: '30 ngày gần nhất', exact: true }).click()
     await page.locator('.personal-records-table tbody tr', { hasText: formatDayVi(today) }).waitFor()
 
     // 8. Responsive desktop, tablet, and mobile layout checks + screenshots.
-    for (const width of [1440, 1200, 1024, 768, 390, 320]) {
+    for (const width of [1440, 1200, 1180, 1024, 768, 390, 320]) {
       const height = width <= 390 ? 844 : 1000
       await page.setViewportSize({ width, height })
       assert.equal(
@@ -750,9 +751,19 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
       for (const tile of tileMetrics) {
         assert.equal(tile.overflow, false, `tile overflows at ${width}px`)
       }
-      if (width === 1440) {
+      if (width >= 768) {
         assert.ok(Math.abs(tileMetrics[0].top - tileMetrics[1].top) <= 2)
         assert.ok(Math.abs(tileMetrics[1].top - tileMetrics[2].top) <= 2)
+        for (const selector of ['.personal-action-bar > button', '.personal-records-filters .records-actions > button', '.personal-meta > span']) {
+          const tops = await page.locator(selector).evaluateAll(elements => elements.map(el => el.getBoundingClientRect().top))
+          assert.ok(Math.max(...tops) - Math.min(...tops) <= 2, `${selector} wraps at ${width}px`)
+        }
+        const cellsStayOnOneLine = await page.locator('.personal-records-table :is(th, td)').evaluateAll(cells =>
+          cells.every(cell => getComputedStyle(cell).whiteSpace === 'nowrap'),
+        )
+        assert.equal(cellsStayOnOneLine, true)
+      }
+      if (width === 1440) {
         const twoCol = await page.evaluate(() => {
           const cam = document.querySelector('.identify-camera')?.getBoundingClientRect()
           const detail = document.querySelector('.identify-detail')?.getBoundingClientRect()
@@ -792,11 +803,11 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
     await page.locator('#personal-name').waitFor({ state: 'hidden' })
     assert.equal(await page.locator('.personal-summary-card').count(), 0)
 
-    // 10. 401 personal_session_expired clears session cleanly.
+    // 10. Reload to clear the previous punch cooldown and check a fresh expired session.
     activeToken = 'tok-emp-002'
     forceExpiredSession = true
-    await page.locator('#personal-name').waitFor({ timeout: 15_000 })
-    await page.getByText('Phiên cá nhân đã kết thúc', { exact: true }).waitFor()
+    await page.reload()
+    await page.getByText('Phiên cá nhân đã kết thúc', { exact: true }).waitFor({ timeout: 15_000 })
     await page.getByText('Phiên nhận diện đã hết hạn. Vui lòng quét khuôn mặt lại.', { exact: true }).waitFor()
     assert.equal(await page.locator('.personal-summary-card').count(), 0)
 
