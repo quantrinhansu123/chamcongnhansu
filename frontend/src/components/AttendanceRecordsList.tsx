@@ -4,6 +4,10 @@ import {
 } from '@carbon/react'
 import { getAttendanceRecords } from '../services/api'
 import type { AttendanceRecord } from '../types/face'
+import {
+  calculateEarlyLeaveMinutesForRow, calculateLateMinutesForRow,
+  DEFAULT_SATURDAY_END, DEFAULT_SATURDAY_START, DEFAULT_WORKDAY_END, DEFAULT_WORKDAY_START,
+} from '../utils/monthlySummary'
 
 const ZONE = 'Asia/Ho_Chi_Minh'
 const MAX_DAYS = 93
@@ -30,6 +34,23 @@ function StatusTag({ record, current }: { record: AttendanceRecord; current: str
   return record.attendance_date === current
     ? <Tag type="cyan" size="md">Đang làm việc</Tag>
     : <Tag type="warm-gray" size="md">Chưa có giờ ra</Tag>
+}
+
+function ShiftCells({ record }: { record: AttendanceRecord }) {
+  const { attendance_date: date, arrived_at: arrivedAt, departed_at: departedAt } = record
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay()
+  const start = weekday === 6 ? DEFAULT_SATURDAY_START : DEFAULT_WORKDAY_START
+  const end = weekday === 6 ? DEFAULT_SATURDAY_END : DEFAULT_WORKDAY_END
+  const scheduled = weekday !== 0
+  const late = scheduled ? `${calculateLateMinutesForRow(date, arrivedAt, start)} phút` : '—'
+  const early = scheduled && departedAt ? `${calculateEarlyLeaveMinutesForRow(date, departedAt, end)} phút` : '—'
+
+  return <>
+    <TableCell data-label="Giờ vào chuẩn">{scheduled ? start : '—'}</TableCell>
+    <TableCell data-label="Giờ ra chuẩn">{scheduled ? end : '—'}</TableCell>
+    <TableCell data-label="Đi muộn">{late}</TableCell>
+    <TableCell data-label="Về sớm">{early}</TableCell>
+  </>
 }
 
 export function AttendanceRecordsList({ canChooseDates }: { canChooseDates: boolean }) {
@@ -122,11 +143,13 @@ export function AttendanceRecordsList({ canChooseDates }: { canChooseDates: bool
     {truncated ? <InlineNotification kind="warning" title="Danh sách đã được rút gọn"
       subtitle="Chỉ hiển thị 500 lượt mới nhất. Hãy thu hẹp khoảng ngày." hideCloseButton lowContrast /> : null}
 
-    {visible.length > 0 && !invalid ? <TableContainer className="records-table">
+    {visible.length > 0 && !invalid ? <TableContainer className="records-table admin-attendance-table" role="region" aria-labelledby="records-title" tabIndex={0}>
       <Table size="lg" aria-label="Danh sách chấm công">
         <TableHead><TableRow>
           <TableHeader>Mã NV</TableHeader><TableHeader>Họ và tên</TableHeader><TableHeader>Ngày</TableHeader>
-          <TableHeader>Giờ vào</TableHeader><TableHeader>Giờ ra</TableHeader><TableHeader>Trạng thái</TableHeader>
+          <TableHeader>Giờ vào</TableHeader><TableHeader>Giờ ra</TableHeader>
+          <TableHeader>Giờ vào chuẩn</TableHeader><TableHeader>Giờ ra chuẩn</TableHeader>
+          <TableHeader>Đi muộn</TableHeader><TableHeader>Về sớm</TableHeader><TableHeader>Trạng thái</TableHeader>
         </TableRow></TableHead>
         <TableBody>
           {visible.map(row => <TableRow key={`${row.attendance_date}:${row.employee_id}`}>
@@ -135,6 +158,7 @@ export function AttendanceRecordsList({ canChooseDates }: { canChooseDates: bool
             <TableCell data-label="Ngày"><time dateTime={row.attendance_date}>{formatDay(row.attendance_date)}</time></TableCell>
             <TableCell data-label="Giờ vào"><time dateTime={row.arrived_at}>{formatTime(row.arrived_at)}</time></TableCell>
             <TableCell data-label="Giờ ra">{row.departed_at ? <time dateTime={row.departed_at}>{formatTime(row.departed_at)}</time> : '—'}</TableCell>
+            <ShiftCells record={row} />
             <TableCell data-label="Trạng thái"><StatusTag record={row} current={current} /></TableCell>
           </TableRow>)}
         </TableBody>
