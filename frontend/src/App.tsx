@@ -14,9 +14,16 @@ import type { EmployeeAttendance, Session } from './types/face'
 import './App.css'
 
 type ActiveTab = 'enrollment' | 'attendance' | 'records' | 'personnel'
-const ATTENDANCE_PATH = '/cham_cong'
-
 const ADMIN_TABS: ActiveTab[] = ['attendance', 'records', 'enrollment', 'personnel']
+const TAB_PATHS: Record<ActiveTab, string> = {
+  attendance: '/cham_cong',
+  records: '/danh_sach_cham_cong',
+  enrollment: '/dang_ky_nhan_vien',
+  personnel: '/danh_sach_nhan_su',
+}
+const ADMIN_PATH = '/quan_tri'
+
+const readPath = () => window.location.pathname.replace(/\/+$/, '') || '/'
 
 const TITLES: Record<ActiveTab, string> = {
   attendance: 'Chấm công',
@@ -40,7 +47,7 @@ function App() {
 }
 
 function Workspace({ session, controls }: { session: Session; controls: SessionControls }) {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('attendance')
+  const [path, setPath] = useState(readPath)
   const [menuOpen, setMenuOpen] = useState(false)
   const [editing, setEditing] = useState<EmployeeAttendance | null>(null)
   const [adminModalOpen, setAdminModalOpen] = useState(false)
@@ -49,13 +56,27 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
   const [adminBusy, setAdminBusy] = useState(false)
   const adminTriggerRef = useRef<HTMLElement | null>(null)
   const isAdmin = session.role === 'admin'
-  const effectiveTab: ActiveTab = isAdmin ? activeTab : 'attendance'
+  const adminHome = isAdmin && path === ADMIN_PATH
+  const requestedTab = ADMIN_TABS.find(tab => TAB_PATHS[tab] === path)
+  const effectiveTab: ActiveTab = adminHome ? 'records' : isAdmin ? requestedTab ?? 'attendance' : 'attendance'
+  const effectivePath = adminHome ? ADMIN_PATH : TAB_PATHS[effectiveTab]
+  const visibleTabs = adminHome ? ADMIN_TABS : [effectiveTab]
   const title = TITLES[effectiveTab]
 
   useEffect(() => {
-    if (window.location.pathname !== ATTENDANCE_PATH) {
-      window.history.replaceState(null, '', `${ATTENDANCE_PATH}${window.location.search}${window.location.hash}`)
+    if (window.location.pathname !== effectivePath) {
+      window.history.replaceState(null, '', `${effectivePath}${window.location.search}${window.location.hash}`)
     }
+  }, [effectivePath, path])
+
+  useEffect(() => {
+    const onPopState = () => {
+      setPath(readPath())
+      setMenuOpen(false)
+      setEditing(null)
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
   }, [])
 
   useEffect(() => {
@@ -67,11 +88,14 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [menuOpen])
 
-  const navigate = (tab: ActiveTab) => {
-    setActiveTab(tab)
+  const navigateTo = (nextPath: string, employee: EmployeeAttendance | null = null) => {
+    if (window.location.pathname !== nextPath) window.history.pushState(null, '', nextPath)
+    setPath(nextPath)
     setMenuOpen(false)
-    setEditing(null)
+    setEditing(employee)
   }
+
+  const navigate = (tab: ActiveTab) => navigateTo(TAB_PATHS[tab])
 
   const openAdminModal = () => {
     setMenuOpen(false)
@@ -95,9 +119,7 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
       await controls.authenticateAdmin(adminKey)
       setAdminModalOpen(false)
       setAdminKey('')
-      setMenuOpen(false)
-      setEditing(null)
-      setActiveTab('records')
+      navigateTo(ADMIN_PATH)
     } catch (err) {
       setAdminError(err instanceof Error ? err.message : 'Không thể xác thực quyền quản trị.')
     } finally {
@@ -106,9 +128,7 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
   }
 
   const handleLogout = async () => {
-    setMenuOpen(false)
-    setEditing(null)
-    setActiveTab('attendance')
+    navigate('attendance')
     await controls.logout()
   }
 
@@ -116,7 +136,7 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
     <div className="app-shell">
       <Header aria-label="Việt Nhật IPT" className="app-header">
         <SkipToContent href="#main-content">Đến nội dung chính</SkipToContent>
-        {isAdmin ? (
+        {adminHome ? (
           <HeaderMenuButton
             aria-label={menuOpen ? 'Đóng menu' : 'Mở menu'}
             isActive={menuOpen}
@@ -128,10 +148,10 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
         </div>
         {isAdmin ? (
           <HeaderNavigation aria-label="Điều hướng chính">
-            {ADMIN_TABS.map(tab => (
+            {visibleTabs.map(tab => (
               <HeaderMenuItem
                 key={tab}
-                href={`#${tab}`}
+                href={TAB_PATHS[tab]}
                 isActive={effectiveTab === tab}
                 isCurrentPage={effectiveTab === tab}
                 aria-current={effectiveTab === tab ? 'page' : undefined}
@@ -147,6 +167,11 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
         ) : null}
         <HeaderGlobalBar className="header-global-bar">
           <span className="header-timezone">Giờ Việt Nam · UTC+7</span>
+          {isAdmin && !adminHome ? (
+            <Button kind="ghost" size="sm" type="button" onClick={() => navigateTo(ADMIN_PATH)}>
+              Khu vực quản trị
+            </Button>
+          ) : null}
           {session.authentication_required ? (
             !isAdmin ? (
               <Button
@@ -177,7 +202,7 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
             )
           ) : null}
         </HeaderGlobalBar>
-        {isAdmin ? (
+        {adminHome ? (
           <SideNav
             aria-label="Điều hướng chính"
             isPersistent={false}
@@ -218,17 +243,6 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
               <div className="attendance-page-head">
                 <h1 id="page-title">{title}</h1>
                 <div className="attendance-page-meta">
-                  {isAdmin ? (
-                    <Button
-                      kind="ghost"
-                      size="sm"
-                      type="button"
-                      className="mobile-admin-shortcut"
-                      onClick={() => navigate('records')}
-                    >
-                      Khu vực quản trị
-                    </Button>
-                  ) : null}
                   <span className="page-label">Việt Nhật IPT / Nhân sự</span>
                 </div>
               </div>
@@ -283,7 +297,7 @@ function Workspace({ session, controls }: { session: Session; controls: SessionC
                 <AttendanceRecordsList canChooseDates />
               ) : isAdmin && effectiveTab === 'personnel' ? (
                 <PersonnelList
-                  onReenroll={employee => { setEditing(employee); setActiveTab('enrollment') }}
+                  onReenroll={employee => navigateTo(TAB_PATHS.enrollment, employee)}
                   onRequestAdminLogin={session.authentication_required ? openAdminModal : undefined}
                 />
               ) : (

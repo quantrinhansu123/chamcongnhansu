@@ -873,14 +873,31 @@ test('anti-spoofing stops identification cleanly and top admin header + mobile d
     await adminPage.keyboard.press('Enter')
     assert.equal(await adminPage.evaluate(() => document.activeElement?.id), 'main-content')
 
-    for (const label of ['Danh sách chấm công', 'Đăng ký nhân viên', 'Danh sách nhân sự', 'Chấm công']) {
-      await adminPage.locator('.app-header nav.cds--header__nav').getByText(label, { exact: true }).click()
+    const headerNav = adminPage.locator('.app-header nav.cds--header__nav')
+    const tabs = [
+      ['Danh sách chấm công', '/danh_sach_cham_cong'],
+      ['Đăng ký nhân viên', '/dang_ky_nhan_vien'],
+      ['Danh sách nhân sự', '/danh_sach_nhan_su'],
+      ['Chấm công', '/cham_cong'],
+    ]
+    for (const [label, path] of tabs) {
+      await adminPage.getByRole('button', { name: 'Khu vực quản trị', exact: true }).click()
+      await headerNav.getByText(label, { exact: true }).click()
       await adminPage.getByRole('heading', { name: label, exact: true, level: 1 }).waitFor()
+      assert.equal(new URL(adminPage.url()).pathname, path)
+      assert.deepEqual(await headerNav.getByRole('link').allInnerTexts(), [label])
       assert.equal(await adminPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
     }
 
+    await adminPage.goto(new URL('/danh_sach_nhan_su', PREVIEW_URL).href)
+    await adminPage.getByRole('heading', { name: 'Danh sách nhân sự', exact: true, level: 1 }).waitFor()
+    await adminPage.reload()
+    await adminPage.getByRole('heading', { name: 'Danh sách nhân sự', exact: true, level: 1 }).waitFor()
+    assert.deepEqual(await headerNav.getByRole('link').allInnerTexts(), ['Danh sách nhân sự'])
+
     await adminPage.setViewportSize({ width: 390, height: 844 })
     assert.equal(await adminPage.locator('.app-header nav.cds--header__nav').isVisible(), false)
+    await adminPage.getByRole('button', { name: 'Khu vực quản trị', exact: true }).click()
     await adminPage.getByRole('button', { name: 'Mở menu', exact: true }).click()
     await adminPage.locator('.app-sidebar.cds--side-nav--expanded').waitFor()
     await adminPage.keyboard.press('Escape')
@@ -1024,7 +1041,7 @@ test('opens directly into kiosk view without login, enforces small admin auth fl
     await page.goto(PREVIEW_URL)
     await page.getByRole('heading', { name: 'Chấm công', exact: true, level: 1 }).waitFor()
     await page.locator('.identify-camera .camera-frame').waitFor()
-    await page.locator('.kiosk-action-in').waitFor()
+    await page.locator('.kiosk-waiting-panel').waitFor()
     assert.equal(await page.locator('.session-gate').count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Mở menu', exact: true }).count(), 0)
     assert.equal(await page.locator('.app-header nav.cds--header__nav').count(), 0)
@@ -1047,7 +1064,7 @@ test('opens directly into kiosk view without login, enforces small admin auth fl
     // Step B: Keyboard access to small admin button, Escape closes + restores focus, wrong key shows error & keeps kiosk mode.
     await page.setViewportSize({ width: 1440, height: 1000 })
     await page.goto(PREVIEW_URL)
-    await page.locator('.kiosk-action-in').waitFor()
+    await page.locator('.kiosk-waiting-panel').waitFor()
     await page.keyboard.press('Tab')
     assert.equal(await page.locator(':focus').innerText(), 'Đến nội dung chính')
     await page.keyboard.press('Tab')
@@ -1092,7 +1109,7 @@ test('opens directly into kiosk view without login, enforces small admin auth fl
     assert.equal(await page.locator('.header-logout-button').isVisible(), true)
 
     await page.setViewportSize({ width: 390, height: 844 })
-    assert.equal(await page.getByRole('button', { name: 'Mở menu', exact: true }).isVisible(), true)
+    assert.equal(await page.getByRole('button', { name: 'Mở menu', exact: true }).count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Khu vực quản trị', exact: true }).isVisible(), true)
     assert.equal(await page.locator('.header-logout-button').isVisible(), true)
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
