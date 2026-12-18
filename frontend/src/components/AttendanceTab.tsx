@@ -13,6 +13,7 @@ import type {
 import { useCameraRecognition } from '../hooks/useCameraRecognition'
 import { CameraView } from './CameraView'
 import { PersonalAttendanceWorkspace } from './PersonalAttendanceWorkspace'
+import { PersonalMonthlySummary } from './PersonalMonthlySummary'
 import { RecognizedFaceQueue, type BatchNotice } from './RecognizedFaceQueue'
 
 const ZONE = 'Asia/Ho_Chi_Minh'
@@ -39,6 +40,10 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null)
   const [punchingAction, setPunchingAction] = useState<PunchAction | null>(null)
   const [batchNotice, setBatchNotice] = useState<BatchNotice | null>(null)
+  const [personalRefreshKey, setPersonalRefreshKey] = useState(0)
+  const refreshPersonalAttendance = useCallback(() => {
+    setPersonalRefreshKey(value => value + 1)
+  }, [])
 
   const queueRef = useRef<RecognizedQueueItem[]>([])
   const activePersonalIdRef = useRef<string | null>(null)
@@ -570,6 +575,15 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
             }}
             onStop={camera.stopCamera}
           />
+          {personalSession ? (
+            <PersonalMonthlySummary
+              key={personalSession.employee.employee_id}
+              token={personalSession.token}
+              employeeId={personalSession.employee.employee_id}
+              refreshKey={personalRefreshKey}
+              onSessionExpired={endPersonalSession}
+            />
+          ) : null}
         </div>
 
         <aside
@@ -591,6 +605,8 @@ export function AttendanceTab({ onEnroll }: { onEnroll?: () => void }) {
               <PersonalAttendanceWorkspace
                 key={personalSession.employee.employee_id}
                 session={personalSession}
+                refreshKey={personalRefreshKey}
+                onRefresh={refreshPersonalAttendance}
                 onSessionUpdated={handlePersonalSessionUpdated}
                 onEndSession={endPersonalSession}
               />

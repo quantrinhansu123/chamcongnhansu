@@ -397,6 +397,7 @@
 
 .identify-layout { display: grid; grid-template-columns: minmax(290px, 380px) minmax(0, 1fr); gap: var(--cds-spacing-06); align-items: start; }
 .identify-camera, .identify-detail { min-width: 0; }
+.identify-camera > .personal-summary-card { margin-block-start: var(--cds-spacing-05); }
 .identify-camera .camera-column { display: flex; flex-direction: column; gap: var(--cds-spacing-04); }
 .camera-status-header { display: flex; align-items: center; gap: var(--cds-spacing-03); }
 .identify-camera .camera-frame { position: relative; width: 100%; aspect-ratio: 3 / 4; overflow: hidden; background: #161616; border: 1px solid #262626; }
@@ -490,6 +491,8 @@
 .personal-metric-body { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--cds-spacing-03); }
 .personal-metric-value { margin: 0; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .personal-metric-unit { color: var(--muted); font-weight: 400; }
+.identify-camera .personal-metric-tile { min-inline-size: 0; padding: var(--cds-spacing-03); }
+.identify-camera .personal-metric-value { white-space: normal; }
 @media (max-width: 671px) {
   .personal-summary-controls { width: 100%; flex: 1 1 100%; }
   .personal-summary-grid { grid-template-columns: minmax(0, 1fr); }

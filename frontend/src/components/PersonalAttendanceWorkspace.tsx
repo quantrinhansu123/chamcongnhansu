@@ -14,7 +14,6 @@ import {
   formatElapsedHoursVi,
   formatWorkUnitsVi,
 } from '../utils/monthlySummary'
-import { PersonalMonthlySummary } from './PersonalMonthlySummary'
 import type { AttendanceRecord, EmployeeAttendance, PersonalSession, PunchAction, RecognitionResponse } from '../types/face'
 
 const ZONE = 'Asia/Ho_Chi_Minh'
@@ -55,12 +54,16 @@ function rangeError(start: string, end: string) {
 
 interface PersonalAttendanceWorkspaceProps {
   session: PersonalSession
+  refreshKey: number
+  onRefresh: () => void
   onSessionUpdated: (employee: EmployeeAttendance) => void
   onEndSession: (message?: string) => void
 }
 
 export function PersonalAttendanceWorkspace({
   session,
+  refreshKey,
+  onRefresh,
   onSessionUpdated,
   onEndSession,
 }: PersonalAttendanceWorkspaceProps) {
@@ -85,7 +88,6 @@ export function PersonalAttendanceWorkspace({
   const [truncated, setTruncated] = useState(false)
   const [loading, setLoading] = useState(true)
   const [historyError, setHistoryError] = useState('')
-  const [reload, setReload] = useState(0)
   const invalid = rangeError(start, end)
   const busy = loading && !invalid
   const current = today()
@@ -133,7 +135,7 @@ export function PersonalAttendanceWorkspace({
     // oxlint-disable-next-line react/set-state-in-effect
     void load()
     return () => controller.abort()
-  }, [token, employee.employee_id, start, end, invalid, reload, onEndSession])
+  }, [token, employee.employee_id, start, end, invalid, refreshKey, onEndSession])
 
   const handlePunch = useCallback(async (action: PunchAction) => {
     if (punching) return
@@ -153,7 +155,7 @@ export function PersonalAttendanceWorkspace({
           pendingIntentRef.current = null
           setReceipt(previous)
           onSessionUpdated(previous.attendance[0])
-          setReload(value => value + 1)
+          onRefresh()
           return
         }
         if (previous.status === 'abandoned') intent = null
@@ -167,7 +169,7 @@ export function PersonalAttendanceWorkspace({
       pendingIntentRef.current = null
       setReceipt(result)
       if (result.attendance.length > 0) onSessionUpdated(result.attendance[0])
-      setReload(value => value + 1)
+      onRefresh()
     } catch (err) {
       if (controller.signal.aborted) return
       const api = err instanceof ApiError ? err : null
@@ -182,7 +184,7 @@ export function PersonalAttendanceWorkspace({
       if (punchControllerRef.current === controller) punchControllerRef.current = null
       setPunchingAction(null)
     }
-  }, [checkedIn, checkedOut, onEndSession, onSessionUpdated, punching, token])
+  }, [checkedIn, checkedOut, onEndSession, onRefresh, onSessionUpdated, punching, token])
 
   const quick = useCallback((days: number) => {
     setStart(shiftDay(today(), -days))
@@ -285,13 +287,6 @@ export function PersonalAttendanceWorkspace({
         ) : null}
       </section>
 
-      <PersonalMonthlySummary
-        token={token}
-        employeeId={employee.employee_id}
-        refreshKey={reload}
-        onSessionExpired={onEndSession}
-      />
-
       <section className="personal-history" aria-labelledby="personal-history-title">
         <div className="personal-history-header">
           <div>
@@ -300,7 +295,7 @@ export function PersonalAttendanceWorkspace({
           </div>
         </div>
 
-        <form className="personal-records-filters" onSubmit={event => { event.preventDefault(); setReload(value => value + 1) }}>
+        <form className="personal-records-filters" onSubmit={event => { event.preventDefault(); onRefresh() }}>
           <TextInput id="personal-records-start" type="date" labelText="Từ ngày" value={start} max={end || undefined}
             invalid={!!invalid} invalidText={invalid} onChange={event => setStart(event.target.value)} />
           <TextInput id="personal-records-end" type="date" labelText="Đến ngày" value={end} min={start || undefined}

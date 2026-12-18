@@ -596,13 +596,13 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
     // 4. Keyboard navigation to month selector + "before creation" month + multi-rule month (Sat 0.5 + Sunday excluded) + full on-time month.
     let reachedSelect = false
     for (let step = 0; step < 12; step += 1) {
-      await page.keyboard.press('Tab')
+      await page.keyboard.press('Shift+Tab')
       if ((await page.evaluate(() => document.activeElement?.id)) === 'personal-summary-month') {
         reachedSelect = true
         break
       }
     }
-    assert.equal(reachedSelect, true, 'keyboard Tab should reach #personal-summary-month')
+    assert.equal(reachedSelect, true, 'keyboard Shift+Tab should reach #personal-summary-month')
 
     await page.keyboard.press('ArrowDown')
     assert.equal(await page.locator('#personal-summary-month').inputValue(), prevMonth)
@@ -779,12 +779,13 @@ test('personal monthly summary implements Mon-Fri/Sat work units, late hours, un
           const header = document.querySelector('.personal-summary-header')?.getBoundingClientRect()
           const grid = document.querySelector('.personal-summary-grid')?.getBoundingClientRect()
           const card = document.querySelector('.personal-summary-card')?.getBoundingClientRect()
-          const history = document.querySelector('.personal-history')?.getBoundingClientRect()
-          return { header, grid, card, history }
+          const camera = document.querySelector('.identify-camera .camera-column')?.getBoundingClientRect()
+          const summaryUnderCamera = Boolean(document.querySelector('.identify-camera > .personal-summary-card'))
+          return { header, grid, card, camera, summaryUnderCamera }
         })
-        assert.ok(order.header && order.grid && order.card && order.history)
+        assert.ok(order.header && order.grid && order.card && order.camera && order.summaryUnderCamera)
         assert.ok(order.header.bottom <= order.grid.top + 1, `header should appear above grid at ${width}px`)
-        assert.ok(order.card.bottom <= order.history.top + 1, `summary card should appear above history at ${width}px`)
+        assert.ok(order.camera.bottom <= order.card.top + 1, `summary card should appear below camera at ${width}px`)
       }
       await page.screenshot({
         path: `node_modules/.cache/personal-summary-preview/summary-${width}.png`,
